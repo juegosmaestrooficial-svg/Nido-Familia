@@ -1,0 +1,29 @@
+name: Publicar web en Firebase
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+env:
+  # Los rellena el paso de Cloud Shell (ver GUIA-PUBLICACION.md)
+  WIF_PROVIDER: projects/NUMERO_DEL_PROYECTO/locations/global/workloadIdentityPools/github/providers/github
+  WIF_CUENTA: github-nido@nido-familia.iam.gserviceaccount.com
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: node scripts/probar.mjs
+      - run: npx vite build
+      - run: bash scripts/armar-web.sh
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.WIF_CUENTA }}
+      - run: npx -y firebase-tools@latest deploy --only hosting,firestore:rules,firestore:indexes --project nido-familia --non-interactive
+      - run: npm install --no-save firebase-admin@13 web-push@3 && node scripts/avisos.mjs --claves

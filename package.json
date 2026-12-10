@@ -1,0 +1,20 @@
+{
+  "name": "nido-familia",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Nido: agenda, tareas, compra, medicamentos y avisos para toda la familia.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "probar": "node scripts/probar.mjs",
+    "web": "vite build && bash scripts/armar-web.sh"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.2.5",
+    "firebase": "^12.0.0"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0"
+  }
+}

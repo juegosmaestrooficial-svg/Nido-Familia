@@ -1,0 +1,108 @@
+// Cálculo de los avisos de Nido. Lo usan la app (al guardar algo) y el envío automático
+// (scripts/avisos.mjs). Sin dependencias: funciona igual en el navegador y en Node.
+//
+// Cada actividad, tarea o medicamento con aviso guarda un documento en families/{fid}/alarms
+// con sus "slots" (día de la semana o fecha + hora local) y unas "keys" que el envío
+// busca cada 5 minutos: `${zona}|w${díaSemana}|${HH:MM}` o `${zona}|d${AAAA-MM-DD}|${HH:MM}`.
+
+export const LEAD = 30;                 // único aviso posible: 30 minutos antes
+export const REPEAT_MIN = 5;            // "Repetir en 5 min"
+export const MAX_REPEATS = 6;
+export const TZS = ['Europe/Madrid', 'Atlantic/Canary'];
+export const zona = (tz) => (TZS.includes(tz) ? tz : 'Europe/Madrid');
+
+const pad = (n) => String(n).padStart(2, '0');
+export const toMin = (hm) => {
+  const [h, m] = String(hm || '').split(':').map(Number);
+  return Number.isFinite(h) ? h * 60 + (m || 0) : NaN;
+};
+export const fmt = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+export function addDays(ymd, n) {
+  const [y, mo, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, mo - 1, d + n));
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+}
+export const parseTimes = (s) =>
+  String(s || '').split(',').map((x) => x.trim()).filter((x) => /^\d{1,2}:\d{2}$/.test(x)).map((x) => fmt(toMin(x)));
+
+/** Resta la antelación; si cae el día anterior, mueve el día o la fecha. */
+export function shift(hm, lead, dow, date) {
+  let m = toMin(hm) - (Number(lead) || 0);
+  let dd = 0;
+  while (m < 0) { m += 1440; dd--; }
+  return { hm: fmt(m), dow: dow == null ? null : (((dow + dd) % 7) + 7) % 7, date: date ? addDays(date, dd) : null };
+}
+
+/** ¿Tiene aviso? Antes había varios minutos posibles; ahora cualquier valor >= 0 es "30 min antes". */
+export const avisa = (d) => !(Number(d.alert) < 0);
+
+/** Lista de avisos (slots) que genera un documento. */
+export function buildSlots(col, d, names = {}) {
+  const out = [];
+  const nm = (id) => names[id] || '';
+  const days = Array.isArray(d.days) ? d.days.filter((x) => x >= 0 && x <= 6) : [];
+  const add = (hm, notify, title, body, extra = {}) => {
+    notify = [...new Set(notify.filter(Boolean))];
+    if (!notify.length || Number.isNaN(toMin(hm))) return;
+    const base = { kind: col, title, body, notify, until: extra.until || null };
+    if (d.date && col !== 'meds') out.push({ ...base, ...shift(hm, LEAD, null, d.date) });
+    else days.forEach((w) => out.push({ ...base, ...shift(hm, LEAD, w, null) }));
+  };
+  if (!avisa(d)) return out;
+
+  if (col === 'events') {
+    // Quien LLEVA: 30 min antes del inicio. Quien RECOGE: 30 min antes del fin. Otros: 30 min antes del inicio.
+    const kids = (d.who || []).map(nm).filter(Boolean).join(', ');
+    const k = kids ? ` (${kids})` : '';
+    const place = d.place ? ` · ${d.place}` : '';
+    if (d.resp) add(d.time, [d.resp], `Llevar: ${d.title || 'actividad'}${k} · ${d.time}`, `Te toca llevar${place} · empieza en 30 min`);
+    if (d.pick && !Number.isNaN(toMin(d.end))) add(d.end, [d.pick], `Recoger: ${d.title || 'actividad'}${k} · ${d.end}`, `Te toca recoger${place} · termina en 30 min`);
+    const others = (d.notify || []).filter((x) => x && x !== d.resp && x !== d.pick);
+    add(d.time, others, `${d.title || 'Actividad'}${k} · ${d.time}`,
+      [d.resp && nm(d.resp) ? `Lleva: ${nm(d.resp)}` : '', d.pick && nm(d.pick) ? `Recoge: ${nm(d.pick)}` : '', d.place || '', 'Empieza en 30 min'].filter(Boolean).join(' · '));
+  }
+  if (col === 'meds') {
+    parseTimes(d.times).forEach((t) =>
+      add(t, d.notify || [], `Toma: ${d.name || 'medicamento'} · ${t}`, [nm(d.person), d.dose, 'en 30 min'].filter(Boolean).join(' · '), { until: d.until || null }));
+  }
+  if (col === 'tasks' && d.time) {
+    add(d.time, [...(d.notify || []), ...(d.who ? [d.who] : [])], `Tarea: ${d.title || ''} · ${d.time}`, d.who ? `Le toca a ${nm(d.who)} · en 30 min` : 'En 30 min');
+  }
+  return out;
+}
+
+/** Día de la compra: aviso a todos a la hora elegida (sin antelación). */
+export function shopSlots(plan) {
+  if (!plan || !Array.isArray(plan.days) || Number.isNaN(toMin(plan.time))) return [];
+  return plan.days.filter((w) => w >= 0 && w <= 6).map((w) => ({ kind: 'shop', title: 'Hoy toca hacer la compra', body: '', notify: [], until: null, dow: w, date: null, hm: fmt(toMin(plan.time)) }));
+}
+
+export const slotKey = (tz, s) => (s.date ? `${tz}|d${s.date}|${s.hm}` : `${tz}|w${s.dow}|${s.hm}`);
+
+/** Documento que se guarda en families/{fid}/alarms/{col}_{id}. null = no hay avisos (se borra). */
+export function alarmDoc(src, tz, slots) {
+  tz = zona(tz);
+  if (!slots.length) return null;
+  return { src, tz, slots, keys: [...new Set(slots.map((s) => slotKey(tz, s)))] };
+}
+
+/** Fecha, hora y día de la semana en una zona horaria. */
+export function localParts(date, tz) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23',
+  }).formatToParts(date).map((x) => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, hm: `${p.hour}:${p.minute}`, dow: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday) };
+}
+
+/** Cambia oldId por newId en los campos de primer nivel (texto, listas y mapas como done{fecha: id}). */
+export function replaceRefs(data, oldId, newId) {
+  const patch = {};
+  for (const [k, v] of Object.entries(data || {})) {
+    if (v === oldId) patch[k] = newId;
+    else if (Array.isArray(v) && v.includes(oldId)) patch[k] = [...new Set(v.map((x) => (x === oldId ? newId : x)))];
+    else if (v && typeof v === 'object' && !Array.isArray(v) && v.constructor === Object && Object.values(v).includes(oldId)) {
+      patch[k] = Object.fromEntries(Object.entries(v).map(([a, b]) => [a, b === oldId ? newId : b]));
+    }
+  }
+  return patch;
+}

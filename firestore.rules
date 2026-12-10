@@ -1,0 +1,151 @@
+rules_version = '2';
+
+// Nido · reglas de seguridad
+// - Cada persona solo ve las familias de las que es miembro.
+// - Para entrar en una familia hace falta su código de invitación vigente.
+// - Solo los administradores cambian el grupo, el código o expulsan a alguien.
+// - Los avisos los envía GitHub Actions (scripts/avisos.mjs) con la cuenta de servicio, que no pasa por estas reglas.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function famPath(fid) { return /databases/$(database)/documents/families/$(fid); }
+    function memPath(fid, uid) { return /databases/$(database)/documents/families/$(fid)/members/$(uid); }
+    function isMember(fid) { return signedIn() && exists(memPath(fid, request.auth.uid)); }
+    function isAdmin(fid) { return isMember(fid) && get(memPath(fid, request.auth.uid)).data.admin == true; }
+    function validName(n) { return n is string && n.size() > 0 && n.size() <= 40; }
+
+    match /users/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+      // Dirección de entrega de avisos de cada móvil (Web Push): solo la ve y la cambia su dueño.
+      match /subs/{id} {
+        allow read, delete: if signedIn() && request.auth.uid == uid;
+        allow create, update: if signedIn() && request.auth.uid == uid
+          && id.matches('^[a-f0-9]{64}$')
+          && request.resource.data.keys().hasOnly(['endpoint', 'keys', 'alta'])
+          && request.resource.data.endpoint is string
+          && request.resource.data.endpoint.matches('^https://.{10,900}$')
+          && request.resource.data.keys.keys().hasOnly(['p256dh', 'auth']);
+      }
+    }
+
+    // Clave pública de avisos (la escribe el envío automático)
+    match /info/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // "Repetir en 5 min": el botón de la notificación apunta aquí el id del aviso recibido.
+    // Solo vale si ese aviso existe de verdad (entregas/{id}) y la hora es la de ahora.
+    match /repetir/{id} {
+      allow create: if exists(/databases/$(database)/documents/entregas/$(id))
+        && request.resource.data.keys().hasOnly(['pedido'])
+        && request.resource.data.pedido is timestamp
+        && request.resource.data.pedido > request.time - duration.value(10, 'm')
+        && request.resource.data.pedido < request.time + duration.value(10, 'm');
+      allow read, update, delete: if false;
+    }
+
+    // Códigos de invitación: se pueden consultar uno a uno (no listar).
+    match /invites/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      // Código general del grupo (solo administradores) o código personal de alguien
+      // creado en el grupo que aún no ha entrado (cualquier miembro).
+      allow create: if signedIn() && (
+        (getAfter(famPath(request.resource.data.familyId)).data.code == code
+          && getAfter(memPath(request.resource.data.familyId, request.auth.uid)).data.admin == true)
+        ||
+        (request.resource.data.memberId is string
+          && existsAfter(memPath(request.resource.data.familyId, request.auth.uid))
+          && getAfter(memPath(request.resource.data.familyId, request.resource.data.memberId)).data.virtual == true
+          && getAfter(memPath(request.resource.data.familyId, request.resource.data.memberId)).data.code == code)
+      );
+      allow delete: if isAdmin(resource.data.familyId)
+        || (isMember(resource.data.familyId) && resource.data.memberId is string)
+        // quien entra con su código personal lo gasta en el mismo lote
+        || (signedIn() && resource.data.memberId is string
+            && getAfter(memPath(resource.data.familyId, request.auth.uid)).data.joinCode == code);
+      allow update: if false;
+    }
+
+    match /families/{fid} {
+      allow read: if isMember(fid);
+      allow create: if signedIn()
+        && request.resource.data.createdBy == request.auth.uid
+        && validName(request.resource.data.name)
+        && request.resource.data.code is string;
+      allow update: if isAdmin(fid) && request.resource.data.createdBy == resource.data.createdBy;
+      allow delete: if false;
+
+      match /members/{mid} {
+        allow read: if isMember(fid);
+
+        allow create: if signedIn() && validName(request.resource.data.name) && (
+          // 1) quien crea la familia se añade como administrador
+          (mid == request.auth.uid
+            && getAfter(famPath(fid)).data.createdBy == request.auth.uid
+            && request.resource.data.admin == true)
+          ||
+          // 2) alguien se une con el código vigente
+          (mid == request.auth.uid
+            && request.resource.data.admin == false
+            && request.resource.data.virtual == false
+            && request.resource.data.joinCode == get(famPath(fid)).data.code)
+          ||
+          // 2b) alguien entra con su código personal y ocupa el hueco que le creó el grupo
+          (mid == request.auth.uid
+            && request.resource.data.admin == false
+            && request.resource.data.virtual == false
+            && request.resource.data.claimedFrom is string
+            && get(/databases/$(database)/documents/invites/$(request.resource.data.joinCode)).data.familyId == fid
+            && get(/databases/$(database)/documents/invites/$(request.resource.data.joinCode)).data.memberId == request.resource.data.claimedFrom
+            && get(memPath(fid, request.resource.data.claimedFrom)).data.virtual == true)
+          ||
+          // 3) un miembro añade a alguien sin móvil (niño pequeño, abuela…)
+          //    (también al crear el grupo, en el mismo lote: por eso existsAfter)
+          (signedIn() && existsAfter(memPath(fid, request.auth.uid))
+            && mid != request.auth.uid
+            && request.resource.data.virtual == true
+            && request.resource.data.admin == false)
+        );
+
+        allow update: if validName(request.resource.data.name) && (
+          isAdmin(fid)
+          || (signedIn() && mid == request.auth.uid && request.resource.data.admin == resource.data.admin)
+          || (isMember(fid) && resource.data.virtual == true && request.resource.data.admin == false && request.resource.data.virtual == true)
+        );
+
+        allow delete: if isAdmin(fid) || (signedIn() && mid == request.auth.uid)
+          || (isMember(fid) && resource.data.virtual == true)
+          // el hueco se borra en el mismo lote en que alguien lo ocupa
+          || (signedIn() && resource.data.virtual == true
+              && getAfter(memPath(fid, request.auth.uid)).data.claimedFrom == mid);
+      }
+
+      // Contenido compartido por toda la familia
+      // Todo queda firmado con quien lo apunta ("by") y nadie puede firmar por otro.
+      // "alarms" (avisos calculados por la app) y "settings" son de todo el grupo, sin firma.
+      match /{col}/{docId} {
+        function okCol() { return col in ['events', 'tasks', 'shop', 'meds', 'notes', 'contacts', 'log', 'notices', 'settings', 'alarms']; }
+        function sinFirma() { return col in ['settings', 'alarms']; }
+        allow read, delete: if isMember(fid) && okCol();
+        allow create: if isMember(fid) && okCol()
+          && (sinFirma() || request.resource.data.by == request.auth.uid);
+        allow update: if isMember(fid) && okCol()
+          && (sinFirma() || request.resource.data.get('by', null) == resource.data.get('by', null));
+      }
+    }
+
+    // Solo el envío automático (cuenta de servicio): claves privadas, entregas, control de envíos.
+    match /secreto/{id} { allow read, write: if false; }
+    match /meta/{id} { allow read, write: if false; }
+    match /entregas/{id} { allow read, write: if false; }
+    match /enviados/{id} { allow read, write: if false; }
+
+    // Todo lo demás, cerrado.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
