@@ -129,3 +129,12 @@ main{padding-bottom:160px}
 /* Contorno fino de las tarjetas (en claro se marca el recuadro gris sobre el blanco) */
 .card{border:1px solid light-dark(rgba(28,35,51,.38),rgba(255,255,255,.10))}
 .card.done{border-color:var(--okD)}
+
+/* Festivos: franja amarilla en la agenda y avisos */
+.fest{background:#ffd84d;color:#3d2e00;border-radius:10px;padding:10px 14px;margin:6px 0 8px;font-size:17px}
+.fest b{font-size:20px;letter-spacing:.02em}
+.fest.nocole{background:#fff1b8}
+.card.warn{background:#fff3c4;color:#3d2e00;border-color:#d9a700}
+.card.warn .sub{color:#5c4600}
+.card.skipped{opacity:.6}
+.card.skipped .grow>b{text-decoration:line-through}

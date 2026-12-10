@@ -127,7 +127,7 @@ service cloud.firestore {
       // Todo queda firmado con quien lo apunta ("by") y nadie puede firmar por otro.
       // "alarms" (avisos calculados por la app) y "settings" son de todo el grupo, sin firma.
       match /{col}/{docId} {
-        function okCol() { return col in ['events', 'tasks', 'shop', 'meds', 'notes', 'contacts', 'log', 'notices', 'settings', 'alarms']; }
+        function okCol() { return col in ['events', 'tasks', 'shop', 'meds', 'notes', 'contacts', 'log', 'notices', 'settings', 'alarms', 'festivos']; }
         function sinFirma() { return col in ['settings', 'alarms']; }
         allow read, delete: if isMember(fid) && okCol();
         allow create: if isMember(fid) && okCol()

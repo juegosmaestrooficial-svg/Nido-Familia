@@ -83,16 +83,20 @@ for (let i = 0; i < lista.length; i += 30) {
     if (vistos.has(d.ref.path)) continue;
     vistos.add(d.ref.path);
     const fid = d.ref.parent.parent.id;
-    const { tz, slots = [] } = d.data();
+    const { tz, slots = [], skip = [] } = d.data();
     for (const s of slots) {
       const k = s.date ? `${tz}|d${s.date}|${s.hm}` : `${tz}|w${s.dow}|${s.hm}`;
       const fecha = claves2.get(k);
       if (!fecha || (s.until && fecha > s.until)) continue;
+      if (s.kind !== 'shopwarn' && skip.includes(fecha)) continue; // ese día no se hace (festivo, compra cambiada…)
       // Una sola vez por aviso y día, aunque dos rondas se solapen
       const marca = db.doc(`enviados/${fid}_${d.id}_${fecha}_${s.hm.replace(':', '')}_${s.kind}`);
       if (!PRUEBA) { try { await marca.create({ fecha: FieldValue.serverTimestamp() }); } catch (e) { continue; } }
       try {
-        if (s.kind === 'shop') {
+        if (s.kind === 'shopwarn') {
+          const todos = (await db.collection(`families/${fid}/members`).get()).docs.map((x) => x.id);
+          enviados += await aMiembros(fid, todos, s.title, s.body, `festivo-${fecha}`);
+        } else if (s.kind === 'shop') {
           const falta = (await db.collection(`families/${fid}/shop`).where('done', '==', false).count().get()).data().count;
           if (!falta) continue;
           const todos = (await db.collection(`families/${fid}/members`).get()).docs.map((x) => x.id);

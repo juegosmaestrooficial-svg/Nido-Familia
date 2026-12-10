@@ -1,6 +1,7 @@
 // Pruebas de la lógica de avisos (sin Firebase). Se ejecutan antes de cada publicación: node scripts/probar.mjs
 import assert from 'node:assert';
-import { buildSlots, shopSlots, alarmDoc, shift, localParts, parseTimes, replaceRefs, slotKey } from '../src/alarmas.js';
+import { buildSlots, shopSlots, alarmDoc, shift, localParts, parseTimes, replaceRefs, slotKey, dowDe } from '../src/alarmas.js';
+import { festivoDe } from '../src/festivos.js';
 
 const N = { e: 'Erik', m: 'Mamá', o: 'Oihan', p: 'Papá', g: 'Germán' };
 
@@ -51,4 +52,24 @@ assert.deepStrictEqual(localParts(d, 'Atlantic/Canary'), { date: '2026-12-10', h
 assert.deepStrictEqual(
   replaceRefs({ title: 'Fútbol', who: ['V', 'p'], notify: ['V'], resp: 'V', done: { '2026-12-10': 'V' }, by: 'p' }, 'V', 'U'),
   { who: ['U', 'p'], notify: ['U'], resp: 'U', done: { '2026-12-10': 'U' } });
+// Festivos de Cantabria y propios
+assert.strictEqual(festivoDe('2026-12-08', 'ES-CB').name, 'Inmaculada Concepción');
+assert.strictEqual(festivoDe('2026-12-09', 'ES-CB'), null);
+assert.strictEqual(festivoDe('2026-12-08', ''), null);
+const propios = [{ date: '2026-12-14', name: 'Fiesta local', tipo: 'festivo' }, { date: '2026-12-22', hasta: '2027-01-07', name: 'Vacaciones de Navidad', tipo: 'nocole' }];
+assert.strictEqual(festivoDe('2026-12-14', 'ES-CB', propios).name, 'Fiesta local');
+assert.strictEqual(festivoDe('2026-12-30', 'ES-CB', propios).tipo, 'nocole');
+assert.strictEqual(festivoDe('2026-12-25', 'ES-CB', propios).tipo, 'festivo'); // Navidad pesa más que "sin cole"
+assert.strictEqual(dowDe('2026-12-10'), 4);
+// Compra los jueves: el jueves 24 no es festivo, el viernes 25 sí. Compra los viernes → aviso la víspera (jueves 24)
+const esF = (f) => festivoDe(f, 'ES-CB');
+const pv = shopSlots({ days: [5], time: '10:00' }, { esFestivo: esF, desde: '2026-12-10' });
+const warn = pv.filter((x) => x.kind === 'shopwarn');
+assert.strictEqual(warn[0].date, '2026-12-24');
+assert.ok(warn[0].body.includes('viernes 25') && warn[0].body.includes('Navidad'));
+// Si se cambia ese día (skip), ya no hay aviso de víspera para ese viernes, y el día nuevo entra como fecha
+const pv2 = shopSlots({ days: [5], time: '10:00', skip: ['2026-12-25'], extra: ['2026-12-23'] }, { esFestivo: esF, desde: '2026-12-10' });
+assert.ok(!pv2.some((x) => x.kind === 'shopwarn' && x.date === '2026-12-24'));
+assert.ok(pv2.some((x) => x.kind === 'shop' && x.date === '2026-12-23'));
+assert.deepStrictEqual(alarmDoc('settings/shop', 'Europe/Madrid', pv2, ['2026-12-25']).skip, ['2026-12-25']);
 console.log('Avisos: todas las pruebas pasan ✔');

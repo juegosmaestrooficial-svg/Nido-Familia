@@ -7,7 +7,8 @@ import {
   serverTimestamp, arrayUnion, arrayRemove, deleteField, query, where, orderBy, limit, Timestamp
 } from "firebase/firestore";
 import { firebaseConfig } from "./config.js";
-import { buildSlots, shopSlots, alarmDoc, replaceRefs, zona, avisa, LEAD } from "./alarmas.js";
+import { buildSlots, shopSlots, alarmDoc, replaceRefs, zona, avisa, LEAD, dowDe, addDays } from "./alarmas.js";
+import { festivoDe, REGIONES } from "./festivos.js";
 
 /* ---------- Firebase ---------- */
 const app = initializeApp(firebaseConfig);
@@ -50,7 +51,7 @@ async function run(p, ok) { try { await p; if (ok) toast(ok); } catch (e) { cons
 
 /* ---------- Estado ---------- */
 const COLS = ["events", "tasks", "shop", "meds", "notes", "contacts"];
-const S = { shopPlan: null, uid: null, user: null, U: null, fid: null, fam: null, members: [], events: [], tasks: [], shop: [], meds: [], notes: [], contacts: [], log: {}, notices: [], ready: false };
+const S = { propios: [], shopAlarm: undefined, shopPlanOk: false, propiosOk: false, shopPlan: null, uid: null, user: null, U: null, fid: null, fam: null, members: [], events: [], tasks: [], shop: [], meds: [], notes: [], contacts: [], log: {}, notices: [], ready: false };
 let unsubs = [], unsubUser = null, tab = "hoy", filt = "", cur = null, installEvt = null, welcomeMode = false;
 // Invitación personal: /unirse/CODIGO_PERSONAL?n=Nombre (cada persona creada tiene su propio código)
 let pendingClaim = (() => {
@@ -125,7 +126,7 @@ function showFatal(msg) { $("#view").innerHTML = `<div class="empty" style="marg
 
 function openFamily(fid) {
   unsubs.forEach((u) => u()); unsubs = [];
-  Object.assign(S, { fid, fam: null, members: [], events: [], tasks: [], shop: [], meds: [], notes: [], contacts: [], log: {}, notices: [], ready: !fid });
+  Object.assign(S, { propios: [], shopAlarm: undefined, shopPlanOk: false, propiosOk: false, shopPlan: null, fid, fam: null, members: [], events: [], tasks: [], shop: [], meds: [], notes: [], contacts: [], log: {}, notices: [], ready: !fid });
   if (!fid) return render();
   const map = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) }));
   const lost = async (e) => {
@@ -138,7 +139,9 @@ function openFamily(fid) {
   COLS.forEach((c) => unsubs.push(onSnapshot(fcol(c), (s) => { S[c] = map(s); schedule(); }, () => {})));
   const weekAgo = (() => { const d = new Date(); d.setDate(d.getDate() - 7); return ymd(d); })();
   unsubs.push(onSnapshot(query(fcol("log"), where("date", ">=", weekAgo)), (s) => { S.log = Object.fromEntries(s.docs.map((d) => [d.id, d.data()])); schedule(); }, () => {}));
-  unsubs.push(onSnapshot(fdoc("settings", "shop"), (s) => { S.shopPlan = s.exists() ? s.data() : null; schedule(); }, () => {}));
+  unsubs.push(onSnapshot(fdoc("settings", "shop"), (s) => { S.shopPlan = s.exists() ? s.data() : null; S.shopPlanOk = true; schedule(); syncShopAlarm(); }, () => {}));
+  unsubs.push(onSnapshot(fcol("festivos"), (s) => { S.propios = s.docs.map((d) => ({ id: d.id, ...d.data() })); S.propiosOk = true; schedule(); syncShopAlarm(); }, () => {}));
+  unsubs.push(onSnapshot(fdoc("alarms", "settings_shop"), (s) => { S.shopAlarm = s.exists() ? s.data() : null; syncShopAlarm(); }, () => {}));
   unsubs.push(onSnapshot(query(fcol("notices"), orderBy("at", "desc"), limit(15)), (s) => { S.notices = map(s); schedule(); }, () => {}));
 }
 let raf = 0;
@@ -149,18 +152,43 @@ const namesMap = () => Object.fromEntries(S.members.map((m) => [m.id, m.name]));
 /** Añade al lote el documento de avisos de un elemento (o lo borra si ya no tiene avisos). */
 function alarmOps(b, coll, id, data) {
   const ref = fdoc("alarms", `${coll}_${id}`);
-  const slots = data ? (coll === "settings" ? shopSlots(data) : buildSlots(coll, data, namesMap())) : [];
-  const a = alarmDoc(`${coll}/${id}`, zona(S.fam?.tz), slots);
+  const slots = data ? (coll === "settings" ? shopPlanSlots(data) : buildSlots(coll, data, namesMap())) : [];
+  const a = alarmDoc(`${coll}/${id}`, zona(S.fam?.tz), slots, (data && data.skip) || []);
   if (a) b.set(ref, a); else b.delete(ref);
 }
 const ALARM_COLS = ["events", "tasks", "meds"];
+
+/* ---------- Festivos ---------- */
+const region = () => (S.fam && "region" in S.fam ? S.fam.region : "ES-CB");
+const fe = (f) => festivoDe(f, region(), S.propios);
+const esFestivo = (f) => { const x = fe(f); return x && x.tipo === "festivo" ? x : null; };
+const plan = () => S.shopPlan || { days: [], time: "10:00" };
+const esDiaCompra = (f, pl = plan()) => ((pl.days || []).includes(dowDe(f)) && !(pl.skip || []).includes(f)) || (pl.extra || []).includes(f);
+const shopPlanSlots = (pl) => shopSlots(pl, { esFestivo, desde: today() });
+const fechaLarga = (f) => { const [y, m, d] = f.split("-").map(Number); return DN[dowDe(f)].toLowerCase() + " " + d; };
+/** Próximo día de compra (hoy + 7 días) que cae en festivo, si lo hay. */
+const compraEnFestivo = () => { for (let i = 0; i <= 7; i++) { const f = addDays(today(), i); if (esDiaCompra(f) && esFestivo(f)) return f; } return null; };
+/** Mantiene al día el aviso de la compra (incluye la víspera de festivos). Solo escribe si cambia. */
+function syncShopAlarm() {
+  if (!S.fid || !S.fam || !S.shopPlanOk || !S.propiosOk || S.shopAlarm === undefined) return;
+  const a = S.shopPlan ? alarmDoc("settings/shop", zona(S.fam.tz), shopPlanSlots(S.shopPlan), S.shopPlan.skip || []) : null;
+  const firma = (x) => (x ? JSON.stringify([x.keys, x.skip || [], x.slots.map((y) => y.body)]) : "");
+  if (firma(a) === firma(S.shopAlarm)) return;
+  const b = writeBatch(db); alarmOps(b, "settings", "shop", S.shopPlan); b.commit().catch(() => {});
+}
+const festivoBand = (f) => { const x = fe(f); return x ? `<div class="fest ${x.tipo}"><b>${x.tipo === "festivo" ? "FESTIVO" : "SIN COLE"}</b> · ${esc(x.name)}</div>` : ""; };
+const avisoCompraFestivo = () => {
+  const f = compraEnFestivo(); if (!f) return "";
+  return `<div class="card warn"><b>Ojo: el ${esc(fechaLarga(f))} es festivo y es vuestro día de compra</b><div class="sub">${esc(esFestivo(f).name)}. Puede que las tiendas cierren.</div>
+    <div style="margin-top:10px"><button class="btn sm" data-act="moveShop" data-f="${f}">Cambiar el día de la compra</button></div></div>`;
+};
 
 /* ---------- Crear / unirse ---------- */
 async function createFamily(famName, name, color, people = []) {
   const fref = doc(collection(db, "families"));
   const code = genCode();
   const b = writeBatch(db);
-  b.set(fref, { name: famName, code, createdBy: S.uid, createdAt: serverTimestamp(), tz: zona(Intl.DateTimeFormat().resolvedOptions().timeZone) });
+  b.set(fref, { name: famName, code, createdBy: S.uid, createdAt: serverTimestamp(), tz: zona(Intl.DateTimeFormat().resolvedOptions().timeZone), region: "ES-CB" });
   b.set(doc(db, "families", fref.id, "members", S.uid), { name, color, role: "", admin: true, virtual: false, joinedAt: serverTimestamp() });
   b.set(doc(db, "invites", code), { familyId: fref.id, createdBy: S.uid });
   people.forEach((p) => addPersonOps(b, fref.id, p));
@@ -349,13 +377,15 @@ function addDraftPerson() {
   n.value = ""; r.value = ""; drawPeople(); n.focus();
 }
 
-function evRow(e) {
+function evRow(e, f = null) {
   const c = CATS[e.cat] || CATS.otro;
-  return `<div class="card row" data-edit="event" data-id="${esc(e.id)}" role="button" tabindex="0"><div class="t">${esc(e.time)}</div>
+  const skipped = f && (e.skip || []).includes(f);
+  const skipBtn = f && fe(f) ? `<div style="margin-top:8px">${skipped ? `<b class="sub">No se hace este día</b> <button class="btn ghost sm" data-skip="${esc(e.id)}|${f}">Deshacer</button>` : `<button class="btn ghost sm" data-skip="${esc(e.id)}|${f}">No se hace este día</button>`}</div>` : "";
+  return `<div class="card row${skipped ? " skipped" : ""}" data-edit="event" data-id="${esc(e.id)}" role="button" tabindex="0"><div class="t">${esc(e.time)}</div>
   <div class="grow"><b>${esc(e.title)}</b> <span class="tag" style="--c:${c[1]}">${c[0]}</span>
   <div class="sub">${[e.date ? fdate(e.date) : "", e.end ? "Hasta las " + esc(e.end) : "", e.place ? esc(e.place) : ""].filter(Boolean).join(" · ")}</div>
   <div class="roles">${(e.who || []).filter(mem).length ? "Para " + (e.who || []).filter(mem).map(pp).join("") : ""}${e.resp ? "Lleva " + pp(e.resp) : ""}${e.pick ? "Recoge " + pp(e.pick) : ""}</div>
-  ${avisa(e) && (e.resp || e.pick || (e.notify || []).length) ? `<div class="sub">Aviso 30 min antes a ${esc([e.resp && nm(e.resp) + " (lleva)", e.pick && nm(e.pick) + " (recoge)", ...(e.notify || []).filter((x) => x !== e.resp && x !== e.pick).map(nm)].filter(Boolean).join(", "))}</div>` : ""}</div></div>`;
+  ${avisa(e) && (e.resp || e.pick || (e.notify || []).length) ? `<div class="sub">Aviso 30 min antes a ${esc([e.resp && nm(e.resp) + " (lleva)", e.pick && nm(e.pick) + " (recoge)", ...(e.notify || []).filter((x) => x !== e.resp && x !== e.pick).map(nm)].filter(Boolean).join(", "))}</div>` : ""}${skipBtn}</div></div>`;
 }
 function medRow(m, t) {
   const k = logKey(m.id, t), on = !!S.log[k];
@@ -371,9 +401,11 @@ function taskRow(t) {
 }
 function planCard() {
   const pl = S.shopPlan || { days: [], time: "10:00" };
-  return `<div class="card"><div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px"><b>Día de la compra <span class="sub">(opcional)</span></b><input type="time" id="spTime" value="${esc(pl.time || "10:00")}" style="width:auto" aria-label="Hora del aviso"></div>
+  const cambios = (pl.extra || []).filter((f) => f >= today());
+  return `${avisoCompraFestivo()}<div class="card"><div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px"><b>Día de la compra <span class="sub">(opcional)</span></b><input type="time" id="spTime" value="${esc(pl.time || "10:00")}" style="width:auto" aria-label="Hora del aviso"></div>
     <div class="pills" style="margin-top:8px">${ORDER.map((d) => `<label><input type="checkbox" class="spDay" value="${d}"${(pl.days || []).includes(d) ? " checked" : ""}><span>${DS[d]}</span></label>`).join("")}</div>
-    <div class="sub" style="margin-top:6px">${(pl.days || []).length ? `Ese día os avisa a todos hacia las ${esc(pl.time || "10:00")} con lo que falta por comprar.` : "Elige el día o días en que soléis hacer la compra."}</div></div>`;
+    <div class="sub" style="margin-top:6px">${(pl.days || []).length ? `Ese día os avisa a todos hacia las ${esc(pl.time || "10:00")} con lo que falta por comprar.` : "Elige el día o días en que soléis hacer la compra."}</div>
+    ${cambios.length ? `<div class="sub" style="margin-top:6px">Esta vez también: ${cambios.map((f) => esc(fechaLarga(f))).join(", ")}.</div>` : ""}</div>`;
 }
 function noteRow(x) {
   return `<div class="card" data-edit="note" data-id="${esc(x.id)}" role="button" tabindex="0">${x.pinned ? '<span class="tag" style="--c:#e0a100">Fijada</span> ' : ""}<span style="white-space:pre-wrap">${esc(x.text)}</span>
@@ -384,12 +416,12 @@ const V = {
   hoy() {
     const n = nowMin(), uid = S.uid;
     const alerts = [];
-    S.events.filter(evToday).forEach((e) => evAlerts(e).forEach((x) => x.to.includes(uid) && alerts.push(x)));
+    S.events.filter((e) => evToday(e) && !(e.skip || []).includes(today())).forEach((e) => evAlerts(e).forEach((x) => x.to.includes(uid) && alerts.push(x)));
     S.meds.filter((m) => medOn(m) && avisa(m)).forEach((m) => (m.notify || []).includes(uid) && times(m).forEach((t) => alerts.push({ at: toMin(t) - LEAD, t, label: m.name, sub: nm(m.person) })));
     S.tasks.filter((t) => t.time && avisa(t) && taskToday(t) && !taskDone(t) && t.who === uid).forEach((t) => alerts.push({ at: toMin(t.time) - LEAD, t: t.time, label: t.title, sub: "Tarea" }));
     const nx = alerts.filter((a) => a.at >= n).sort((a, b) => a.at - b.at)[0];
     const items = [];
-    S.events.filter(evToday).forEach((e) => items.push({ t: e.time, h: evRow(e) }));
+    S.events.filter(evToday).forEach((e) => items.push({ t: e.time, h: evRow(e, today()) }));
     S.meds.filter(medOn).forEach((m) => times(m).forEach((t) => items.push({ t, h: medRow(m, t) })));
     items.sort((a, b) => toMin(a.t) - toMin(b.t));
     const tasks = S.tasks.filter(taskToday);
@@ -401,7 +433,9 @@ const V = {
       : `<div>Hola, ${esc(me().name)}</div><div class="big">Hoy no te quedan avisos</div><div class="sub">Lo que se apunte con aviso para ti aparecerá aquí.</div>`}
       <div style="margin-top:14px"><button class="btn" data-act="notice">Avisar a la familia ahora</button></div></div>
     ${recent.length ? `<div class="sec"><h2>Mensajes de hoy</h2></div>` + recent.map((x) => `<div class="card notice">${av(x.by)} <b>${esc(nm(x.by))}</b>: ${esc(x.text)} <span class="sub">· ${new Date(ms(x.at)).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })}</span></div>`).join("") : ""}
-    ${(S.shopPlan?.days || []).includes(dow()) ? `<div class="card row" data-tab="compra" role="button" tabindex="0" style="cursor:pointer"><div class="grow"><b>Hoy toca hacer la compra</b><div class="sub">${((n) => n + (n === 1 ? " producto" : " productos"))(S.shop.filter((x) => !x.done).length)} en la lista · aviso a las ${esc(S.shopPlan.time || "10:00")}</div></div><span class="btn sm">Ver lista</span></div>` : ""}
+    ${festivoBand(today()) ? festivoBand(today()).replace("<b>", "<b>Hoy · ") : ""}
+    ${avisoCompraFestivo()}
+    ${esDiaCompra(today()) ? `<div class="card row" data-tab="compra" role="button" tabindex="0" style="cursor:pointer"><div class="grow"><b>Hoy toca hacer la compra</b><div class="sub">${((n) => n + (n === 1 ? " producto" : " productos"))(S.shop.filter((x) => !x.done).length)} en la lista · aviso a las ${esc(S.shopPlan.time || "10:00")}</div></div><span class="btn sm">Ver lista</span></div>` : ""}
     <div class="sec"><h2>Hoy en casa</h2></div>
     ${items.map((i) => i.h).join("") || '<div class="empty">Nada en la agenda para hoy.</div>'}
     <div class="sec"><h2>Tareas de hoy</h2><span class="sub">${tasks.filter(taskDone).length} de ${tasks.length} hechas</span></div>
@@ -417,7 +451,7 @@ const V = {
     ${dias.map(({ i, dt, d, f }) => {
       // Empieza hoy y llega hasta el día antes del mismo día de la semana siguiente: las actividades semanales y las citas de ese día
       const ev = S.events.filter((e) => (e.date ? e.date === f : e.days?.includes(d)) && show(e)).sort((a, b) => toMin(a.time) - toMin(b.time));
-      return `<div class="day ${i === 0 ? "now" : ""}"><h3>${DN[d]} ${dt.getDate()}${i === 0 ? " · hoy" : i === 1 ? " · mañana" : ""}</h3>${ev.map(evRow).join("") || '<div class="sub">Libre</div>'}</div>`;
+      return `<div class="day ${i === 0 ? "now" : ""}"><h3>${DN[d]} ${dt.getDate()}${i === 0 ? " · hoy" : i === 1 ? " · mañana" : ""}</h3>${festivoBand(f)}${ev.map((e) => evRow(e, f)).join("") || '<div class="sub">Libre</div>'}</div>`;
     }).join("")}
     <div class="sec"><h2>Más adelante</h2></div>
     ${dated.map(evRow).join("") || '<div class="empty">Médico, excursiones, cumpleaños… Pulsa + y elige una fecha concreta.</div>'}`;
@@ -541,6 +575,34 @@ async function doSnooze(min, b) {
 }
 navigator.serviceWorker?.addEventListener("message", (e) => { if (e.data?.type === "nido-aviso") openAviso(e.data.data); });
 
+function openMoveShop(f) {
+  cur = { kind: "moveShop", f };
+  const opciones = [];
+  for (let i = 0; i <= 10 && opciones.length < 8; i++) { const x = addDays(today(), i); if (x !== f && !esFestivo(x)) opciones.push(x); }
+  $("#sheet").innerHTML = `<h2>Cambiar el día de la compra</h2><p class="sub">El ${esc(fechaLarga(f))} es festivo. ¿Qué día queréis hacerla esta vez? Solo cambia esta semana; las demás siguen igual.</p>
+    <div class="pills">${opciones.map((x) => `<label><input type="radio" name="nuevoDia" value="${x}"><span>${esc(fechaLarga(x))}</span></label>`).join("")}</div>
+    <div class="acts"><button class="btn ghost" data-act="cancel">Dejarlo igual</button><button class="btn" data-act="moveShopOk">Cambiar</button></div>`;
+  $("#ov").classList.add("open");
+}
+function openFestivos() {
+  cur = { kind: "festivos" };
+  const lista = [...S.propios].sort((a, b) => a.date.localeCompare(b.date)).filter((x) => (x.hasta || x.date) >= today());
+  const prox = []; for (let i = 0; i <= 90 && prox.length < 6; i++) { const f = addDays(today(), i); const x = festivoDe(f, region(), []); if (x) prox.push([f, x.name]); }
+  $("#sheet").innerHTML = `<h2>Festivos y días sin cole</h2>
+    <div class="f"><span>Comunidad (festivos oficiales)</span>${isAdmin() ? `<select id="region">${Object.entries(REGIONES).map(([k, v]) => `<option value="${k}"${region() === k ? " selected" : ""}>${esc(v)}</option>`).join("")}</select>` : `<b>${esc(REGIONES[region()] || "")}</b>`}</div>
+    ${prox.length ? `<div class="sub">Próximos: ${prox.map(([f, n]) => esc(fechaLarga(f)) + " (" + esc(n) + ")").join(" · ")}</div>` : ""}
+    <h3 class="sh">Añadidos por vosotros</h3>
+    ${lista.map((x) => `<div class="card row"><div class="grow"><b>${esc(x.name)}</b><div class="sub">${x.tipo === "nocole" ? "Sin cole" : "Festivo local"} · ${fdate(x.date)}${x.hasta && x.hasta !== x.date ? " – " + fdate(x.hasta) : ""}</div></div><button class="btn ghost sm" data-delfest="${esc(x.id)}">Quitar</button></div>`).join("") || '<p class="sub">Aún no hay ninguno. Añade las fiestas de tu pueblo o las vacaciones del cole.</p>'}
+    <form id="fFest" class="card" style="margin-top:12px">
+      <div class="f"><span>Qué es</span><input name="name" maxlength="60" placeholder="Fiestas del pueblo, Vacaciones de Navidad…" required></div>
+      <div class="f"><span>Tipo</span><select name="tipo"><option value="festivo">Festivo local</option><option value="nocole">No hay cole (vacaciones, puente…)</option></select></div>
+      <div class="f"><span>Día</span><input type="date" name="date" required></div>
+      <div class="f"><span>Hasta (si son varios días)</span><input type="date" name="hasta"></div>
+      <div class="acts"><span></span><button class="btn">Añadir</button></div>
+    </form>
+    <div class="acts"><span></span><button class="btn ghost" data-act="cancel">Cerrar</button></div>`;
+  $("#ov").classList.add("open");
+}
 async function openSettings() {
   cur = { kind: "settings" };
   const m = me(), fams = S.U?.families || [], th = document.documentElement.dataset.theme || "";
@@ -553,6 +615,8 @@ async function openSettings() {
     <div class="card row"><div class="grow"><b>Avisos</b><div class="sub">${pushOn() ? "Activados." : pushBlocked() ? "Bloqueados: actívalos en los ajustes del móvil." : "Pendientes de permiso."}${m.muted ? " En silencio dentro de Nido." : ""}</div></div>${pushOn() ? `<button class="btn ghost sm" data-act="mute">${m.muted ? "Quitar silencio" : "Silenciar"}</button>` : pushBlocked() ? "" : '<button class="btn sm" data-act="push">Activar</button>'}</div>
     ${!standalone ? `<div class="card row"><div class="grow"><b>Instalar Nido</b><div class="sub">Tenla como app en tu pantalla de inicio.</div></div><button class="btn sm" data-act="install">Instalar</button></div>` : ""}
     <div class="card row"><div class="grow"><b>Tu cuenta</b><div class="sub">${S.user.isAnonymous ? "Sin guardar: vincúlala con Google para no perderla al cambiar de móvil." : "Guardada con " + esc(S.user.email || "Google") + "."}</div></div>${S.user.isAnonymous ? '<button class="btn sm" data-act="google">Vincular</button>' : ""}</div>
+    <h3 class="sh">Calendario</h3>
+    <div class="card row"><div class="grow"><b>Festivos y días sin cole</b><div class="sub">${esc(REGIONES[region()] || "")} · ${S.propios.length} añadidos por vosotros</div></div><button class="btn sm" data-act="festivos">Ver</button></div>
     <h3 class="sh">Grupo</h3>
     ${isAdmin() ? `<div class="f"><span>Nombre del grupo</span><input id="famName" value="${esc(S.fam.name)}" maxlength="40"></div>` : ""}
     <div class="acts" style="justify-content:flex-start"><button class="btn sm" data-act="groups">Mis grupos (${fams.length})</button><button class="btn ghost sm" data-act="newFam">Crear otro grupo</button><button class="btn ghost sm" data-act="joinFam">Unirme con código</button><button class="btn ghost sm" data-act="leave">Salir de este grupo</button></div>
@@ -590,6 +654,17 @@ async function act(a, b) {
   if (a === "gate") { await enablePush(); lsSet("nido.pushDone", "1"); return render(); }
   if (a === "push") { await enablePush(); if (cur?.kind === "settings") openSettings(); return; }
   if (a === "profile") return openForm("member", S.uid);
+  if (a === "festivos") return openFestivos();
+  if (a === "moveShop") return openMoveShop(b.dataset.f);
+  if (a === "moveShopOk") {
+    const nuevo = $("#sheet [name=nuevoDia]:checked")?.value; if (!nuevo) return toast("Elige un día.");
+    const f = cur.f, pl = { ...plan() };
+    pl.skip = [...new Set([...(pl.skip || []).filter((x) => x >= today()), f])];
+    pl.extra = [...new Set([...(pl.extra || []).filter((x) => x >= today()), nuevo])];
+    closeForm();
+    const bt = writeBatch(db); bt.set(fdoc("settings", "shop"), pl, { merge: true }); alarmOps(bt, "settings", "shop", pl);
+    return run(bt.commit(), `Esta semana la compra es el ${fechaLarga(nuevo)}.`);
+  }
   if (a === "notice") return openSheet("notice");
   if (a === "install") {
     if (installEvt) { installEvt.prompt(); installEvt = null; return; }
@@ -656,6 +731,14 @@ document.addEventListener("click", (e) => {
   if (b.dataset.act) return act(b.dataset.act, b);
   if (b.dataset.new) return openForm(b.dataset.new);
   if (b.dataset.snooze) return doSnooze(+b.dataset.snooze, b);
+  if (b.dataset.skip) {
+    e.stopPropagation();
+    const [id, f] = b.dataset.skip.split("|"); const ev = S.events.find((x) => x.id === id); if (!ev) return;
+    const skip = (ev.skip || []).includes(f) ? ev.skip.filter((x) => x !== f) : [...(ev.skip || []).filter((x) => x >= today()), f];
+    const bt = writeBatch(db); bt.update(fdoc("events", id), { skip }); alarmOps(bt, "events", id, { ...ev, skip });
+    return run(bt.commit(), skip.includes(f) ? "Apuntado: ese día no se hace y no avisa." : "Vuelve a contar ese día.");
+  }
+  if (b.dataset.delfest) { run(deleteDoc(fdoc("festivos", b.dataset.delfest))); return setTimeout(openFestivos, 300); }
   if (b.dataset.quick) { const i = $("#fNotice [name=text]"); i.value = b.dataset.quick; i.focus(); return; }
   if (b.dataset.task) {
     const t = S.tasks.find((x) => x.id === b.dataset.task);
@@ -702,6 +785,13 @@ document.addEventListener("submit", async (e) => {
     run(addDoc(fcol("shop"), { name: n, qty: "", cat, by: S.uid, done: false, at: serverTimestamp() }));
     return;
   }
+  if (f.id === "fFest") {
+    const name = f.elements.name.value.trim(), date = f.elements.date.value, hasta = f.elements.hasta.value;
+    if (!name || !date) return toast("Pon qué es y el día.");
+    if (hasta && hasta < date) return toast("«Hasta» tiene que ser después del día.");
+    await run(addDoc(fcol("festivos"), { name, tipo: f.elements.tipo.value, date, ...(hasta ? { hasta } : {}), by: S.uid }), "Añadido.");
+    return setTimeout(openFestivos, 300);
+  }
   if (f.id === "fNotice") {
     const text = f.elements.text.value.trim();
     const to = [...f.querySelectorAll("[name=to]:checked")].map((i) => i.value);
@@ -747,6 +837,7 @@ document.addEventListener("change", (e) => {
   }
   if (e.target.name === "theme") { try { localStorage.setItem("nido.theme", e.target.value); } catch (_) {} applyTheme(); }
   if (e.target.id === "filt") { filt = e.target.value; render(); }
+  if (e.target.id === "region") run(updateDoc(doc(db, "families", S.fid), { region: e.target.value }), "Comunidad cambiada.");
   if (e.target.id === "famName" && e.target.value.trim()) run(updateDoc(doc(db, "families", S.fid), { name: e.target.value.trim() }), "Nombre cambiado.");
 });
 addEventListener("hashchange", () => { const h = location.hash.slice(1); if (TABS.some((t) => t[0] === h)) { tab = h; render(); } });

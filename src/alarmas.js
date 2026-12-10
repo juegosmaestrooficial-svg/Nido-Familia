@@ -71,19 +71,43 @@ export function buildSlots(col, d, names = {}) {
   return out;
 }
 
-/** Día de la compra: aviso a todos a la hora elegida (sin antelación). */
-export function shopSlots(plan) {
-  if (!plan || !Array.isArray(plan.days) || Number.isNaN(toMin(plan.time))) return [];
-  return plan.days.filter((w) => w >= 0 && w <= 6).map((w) => ({ kind: 'shop', title: 'Hoy toca hacer la compra', body: '', notify: [], until: null, dow: w, date: null, hm: fmt(toMin(plan.time)) }));
+const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+export const dowDe = (f) => { const [y, m, d] = f.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)).getUTCDay(); };
+
+/** Día de la compra: aviso a todos a la hora elegida (sin antelación).
+ *  plan: { days:[0-6], time:'10:00', skip:[fechas en que no toca], extra:[fechas añadidas] }
+ *  opts.esFestivo(fecha) → {name} | null y opts.desde (hoy): añade el aviso de la víspera
+ *  si un día de compra cae en festivo en los próximos 60 días. */
+export function shopSlots(plan, opts = {}) {
+  if (!plan || Number.isNaN(toMin(plan.time))) return [];
+  const hm = fmt(toMin(plan.time));
+  const days = (Array.isArray(plan.days) ? plan.days : []).filter((w) => w >= 0 && w <= 6);
+  const skip = plan.skip || [];
+  const out = days.map((w) => ({ kind: 'shop', title: 'Hoy toca hacer la compra', body: '', notify: [], until: null, dow: w, date: null, hm }));
+  for (const f of plan.extra || []) if (!opts.desde || f >= opts.desde) out.push({ kind: 'shop', title: 'Hoy toca hacer la compra', body: '', notify: [], until: null, dow: null, date: f, hm });
+  if (opts.esFestivo && opts.desde) {
+    for (let i = 1; i <= 60; i++) {
+      const f = addDays(opts.desde, i);
+      if (!days.includes(dowDe(f)) || skip.includes(f)) continue;
+      const fe = opts.esFestivo(f);
+      if (!fe) continue;
+      const [, , dd] = f.split('-').map(Number);
+      out.push({ kind: 'shopwarn', title: 'Ojo: mañana es festivo', body: `Mañana (${DIAS[dowDe(f)]} ${dd}) es vuestro día de compra y es festivo (${fe.name}): puede que las tiendas cierren. Entra en Nido para cambiar el día.`, notify: [], until: null, dow: null, date: addDays(f, -1), hm });
+    }
+  }
+  return out;
 }
 
 export const slotKey = (tz, s) => (s.date ? `${tz}|d${s.date}|${s.hm}` : `${tz}|w${s.dow}|${s.hm}`);
 
-/** Documento que se guarda en families/{fid}/alarms/{col}_{id}. null = no hay avisos (se borra). */
-export function alarmDoc(src, tz, slots) {
+/** Documento que se guarda en families/{fid}/alarms/{col}_{id}. null = no hay avisos (se borra).
+ *  skip: fechas en que no se hace (botón «No se hace este día», o compra cambiada de día). */
+export function alarmDoc(src, tz, slots, skip = []) {
   tz = zona(tz);
   if (!slots.length) return null;
-  return { src, tz, slots, keys: [...new Set(slots.map((s) => slotKey(tz, s)))] };
+  const a = { src, tz, slots, keys: [...new Set(slots.map((s) => slotKey(tz, s)))] };
+  if (skip.length) a.skip = [...new Set(skip)].sort(); // fechas en que no se hace (p. ej. un festivo): no se avisa
+  return a;
 }
 
 /** Fecha, hora y día de la semana en una zona horaria. */
