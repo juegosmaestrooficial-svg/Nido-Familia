@@ -125,3 +125,7 @@ nav button[aria-current=true] svg{stroke-width:2.4}
 main{padding-bottom:160px}
 .fab{bottom:calc(78px + env(safe-area-inset-bottom))}
 .cartbar{bottom:calc(64px + env(safe-area-inset-bottom));padding-bottom:12px}
+
+/* Contorno fino de las tarjetas (en claro se marca el recuadro gris sobre el blanco) */
+.card{border:1px solid light-dark(rgba(28,35,51,.38),rgba(255,255,255,.10))}
+.card.done{border-color:var(--okD)}
