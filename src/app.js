@@ -410,13 +410,16 @@ const V = {
   },
   agenda() {
     const show = (e) => !filt || e.who?.includes(filt) || e.resp === filt || e.pick === filt;
-    const dated = S.events.filter((e) => e.date && e.date >= today() && show(e)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
-    return `<div class="sec"><h2>Semana</h2><select id="filt" style="width:auto" aria-label="Filtrar"><option value="">Toda la familia</option>${S.members.map((m) => `<option value="${esc(m.id)}"${m.id === filt ? " selected" : ""}>${esc(m.name)}</option>`).join("")}</select></div>
-    ${ORDER.map((d) => {
-      const ev = S.events.filter((e) => !e.date && e.days?.includes(d) && show(e)).sort((a, b) => toMin(a.time) - toMin(b.time));
-      return `<div class="day ${d === dow() ? "now" : ""}"><h3>${DN[d]}${d === dow() ? " · hoy" : ""}</h3>${ev.map(evRow).join("") || '<div class="sub">Libre</div>'}</div>`;
+    const dias = [0, 1, 2, 3, 4, 5, 6].map((i) => { const dt = new Date(); dt.setDate(dt.getDate() + i); return { i, dt, d: dt.getDay(), f: ymd(dt) }; });
+    const fin = dias[6].f;
+    const dated = S.events.filter((e) => e.date && e.date > fin && show(e)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+    return `<div class="sec"><h2>Próximos 7 días</h2><select id="filt" style="width:auto" aria-label="Filtrar"><option value="">Toda la familia</option>${S.members.map((m) => `<option value="${esc(m.id)}"${m.id === filt ? " selected" : ""}>${esc(m.name)}</option>`).join("")}</select></div>
+    ${dias.map(({ i, dt, d, f }) => {
+      // Empieza hoy y llega hasta el día antes del mismo día de la semana siguiente: las actividades semanales y las citas de ese día
+      const ev = S.events.filter((e) => (e.date ? e.date === f : e.days?.includes(d)) && show(e)).sort((a, b) => toMin(a.time) - toMin(b.time));
+      return `<div class="day ${i === 0 ? "now" : ""}"><h3>${DN[d]} ${dt.getDate()}${i === 0 ? " · hoy" : i === 1 ? " · mañana" : ""}</h3>${ev.map(evRow).join("") || '<div class="sub">Libre</div>'}</div>`;
     }).join("")}
-    <div class="sec"><h2>Citas y fechas concretas</h2></div>
+    <div class="sec"><h2>Más adelante</h2></div>
     ${dated.map(evRow).join("") || '<div class="empty">Médico, excursiones, cumpleaños… Pulsa + y elige una fecha concreta.</div>'}`;
   },
   tareas() {
