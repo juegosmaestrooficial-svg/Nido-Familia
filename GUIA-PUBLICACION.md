@@ -1,6 +1,6 @@
 # Publicar Nido en Firebase (igual que la Guía de Santoña)
 
-Nido es una app web instalable (PWA): se abre en `https://nido-familia.web.app` y desde ahí se instala en Android e iPhone.
+Nido es una app web instalable (PWA): se abre en `https://nido-familia-app.web.app` y desde ahí se instala en Android e iPhone.
 Funciona con el **plan gratuito de Firebase (Spark)**, sin tarjeta:
 
 | Pieza | Cómo funciona |
@@ -20,7 +20,7 @@ Funciona con el **plan gratuito de Firebase (Spark)**, sin tarjeta:
 ## Paso 1 · Crear el proyecto de Firebase
 
 1. Entra en https://console.firebase.google.com (inicia sesión tú) → **Crear un proyecto**.
-2. Nombre: `Nido-Familia`. Debajo aparece el **ID del proyecto**: debería ser `nido-familia`. Si sale otro (por ejemplo `nido-familia-1a2b3`), apúntalo: hay que cambiarlo en `.firebaserc`, `src/config.js`, `scripts/avisos.mjs` y los dos workflows.
+2. Nombre: `Nido-Familia`. ID del proyecto: **`nido-familia-app`** (`nido-familia` ya estaba cogido). Si sale otro (por ejemplo `nido-familia-1a2b3`), apúntalo: hay que cambiarlo en `.firebaserc`, `src/config.js`, `scripts/avisos.mjs` y los dos workflows.
 3. Google Analytics: **desactivado**. Crear.
 4. El proyecto se queda en el plan **Spark (gratis)**. No hace falta tarjeta.
 
@@ -60,7 +60,7 @@ Funciona con el **plan gratuito de Firebase (Spark)**, sin tarjeta:
    Si el repositorio no se llama exactamente `Nido-Familia`, cámbialo en la segunda (mayúsculas incluidas).
 
 ```bash
-PROYECTO=nido-familia
+PROYECTO=nido-familia-app
 REPO=juegosmaestrooficial-svg/Nido-Familia
 gcloud config set project $PROYECTO
 NUMERO=$(gcloud projects describe $PROYECTO --format='value(projectNumber)')
@@ -88,12 +88,12 @@ Solo da permiso a **este** repositorio (`attribute-condition`): ningún otro rep
 ## Paso 7 · Primera publicación
 
 1. Con el número puesto, cualquier cambio en `main` publica la web. También se puede lanzar a mano: GitHub → *Actions* → *Publicar web en Firebase* → *Run workflow*.
-2. Al terminar, la web está en **https://nido-familia.web.app** y las claves de avisos ya están creadas.
+2. Al terminar, la web está en **https://nido-familia-app.web.app** y las claves de avisos ya están creadas.
 3. Los avisos empiezan solos (GitHub → *Actions* → *Avisos al móvil*). La primera ronda puede tardar hasta una hora en aparecer.
 
 ## Paso 8 · Probar
 
-1. Abre https://nido-familia.web.app en el móvil.
+1. Abre https://nido-familia-app.web.app en el móvil.
    - **Android (Chrome):** menú ⋮ → *Instalar aplicación*.
    - **iPhone (Safari):** botón Compartir → *Añadir a pantalla de inicio* → abre Nido desde el icono (iOS 16.4 o posterior).
 2. Crea tu grupo, activa los avisos y añade a tu familia.

@@ -9,8 +9,8 @@ permissions:
   actions: write            # para el paso "seguir activo"
 concurrency: avisos         # nunca dos envíos a la vez (evita avisos repetidos)
 env:
-  WIF_PROVIDER: projects/NUMERO_DEL_PROYECTO/locations/global/workloadIdentityPools/github/providers/github
-  WIF_CUENTA: github-nido@nido-familia.iam.gserviceaccount.com
+  WIF_PROVIDER: projects/239344270149/locations/global/workloadIdentityPools/github/providers/github
+  WIF_CUENTA: github-nido@nido-familia-app.iam.gserviceaccount.com
 jobs:
   avisos:
     runs-on: ubuntu-latest

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepara la carpeta "hosting" que se publica en https://nido-familia.web.app
+# Prepara la carpeta "hosting" que se publica en https://nido-familia-app.web.app
 set -euo pipefail
 rm -rf hosting
 cp -r dist hosting

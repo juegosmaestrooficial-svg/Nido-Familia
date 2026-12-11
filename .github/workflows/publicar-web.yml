@@ -8,8 +8,8 @@ permissions:
   id-token: write
 env:
   # Los rellena el paso de Cloud Shell (ver GUIA-PUBLICACION.md)
-  WIF_PROVIDER: projects/NUMERO_DEL_PROYECTO/locations/global/workloadIdentityPools/github/providers/github
-  WIF_CUENTA: github-nido@nido-familia.iam.gserviceaccount.com
+  WIF_PROVIDER: projects/239344270149/locations/global/workloadIdentityPools/github/providers/github
+  WIF_CUENTA: github-nido@nido-familia-app.iam.gserviceaccount.com
 jobs:
   publicar:
     runs-on: ubuntu-latest
@@ -26,7 +26,7 @@ jobs:
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.WIF_CUENTA }}
-      - run: npx -y firebase-tools@latest deploy --only hosting,firestore:rules,firestore:indexes --project nido-familia --non-interactive
+      - run: npx -y firebase-tools@latest deploy --only hosting,firestore:rules,firestore:indexes --project nido-familia-app --non-interactive
         if: ${{ !contains(env.WIF_PROVIDER, 'NUMERO_DEL_PROYECTO') }}   # hasta configurar Workload Identity no publica nada
       - run: npm install --no-save firebase-admin@13 web-push@3 && node scripts/avisos.mjs --claves
         if: ${{ !contains(env.WIF_PROVIDER, 'NUMERO_DEL_PROYECTO') }}   # hasta configurar Workload Identity no publica nada

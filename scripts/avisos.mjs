@@ -10,7 +10,7 @@ import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import webpush from 'web-push';
 import { TZS, localParts, REPEAT_MIN, MAX_REPEATS } from '../src/alarmas.js';
 
-const PROJECT = process.env.FIREBASE_PROJECT || 'nido-familia';
+const PROJECT = process.env.FIREBASE_PROJECT || 'nido-familia-app';
 const SOLO_CLAVES = process.argv.includes('--claves');
 const PRUEBA = process.argv.includes('--prueba');
 initializeApp({ credential: applicationDefault(), projectId: PROJECT });
