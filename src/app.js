@@ -112,7 +112,7 @@ onAuthStateChanged(auth, async (user) => {
   if (!user) { try { await signInAnonymously(auth); } catch (e) { showFatal("No se pudo iniciar sesión. Revisa que el acceso anónimo esté activado en Firebase Authentication."); } return; }
   S.user = user; S.uid = user.uid;
   unsubUser?.();
-  unsubUser = onSnapshot(doc(db, "users", user.uid), (snap) => {
+  unsubUser = onSnapshot(doc(db, "users", user.uid), { includeMetadataChanges: true }, (snap) => {
     // Cambios aún sin confirmar por el servidor (p. ej. justo al crear o unirse a un grupo):
     // se espera a la confirmación, porque hasta entonces las reglas no dejan leer el grupo.
     if (snap.metadata.hasPendingWrites && S.U) return;
