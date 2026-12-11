@@ -113,6 +113,9 @@ onAuthStateChanged(auth, async (user) => {
   S.user = user; S.uid = user.uid;
   unsubUser?.();
   unsubUser = onSnapshot(doc(db, "users", user.uid), (snap) => {
+    // Cambios aún sin confirmar por el servidor (p. ej. justo al crear o unirse a un grupo):
+    // se espera a la confirmación, porque hasta entonces las reglas no dejan leer el grupo.
+    if (snap.metadata.hasPendingWrites && S.U) return;
     S.U = snap.exists() ? snap.data() : {};
     const fams = S.U.families || [];
     const want = fams.includes(S.U.current) ? S.U.current : fams[0] || null;
@@ -129,8 +132,17 @@ function openFamily(fid) {
   Object.assign(S, { propios: [], shopAlarm: undefined, shopPlanOk: false, propiosOk: false, shopPlan: null, fid, fam: null, members: [], events: [], tasks: [], shop: [], meds: [], notes: [], contacts: [], log: {}, notices: [], ready: !fid });
   if (!fid) return render();
   const map = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) }));
+  let avisado = false;
   const lost = async (e) => {
-    if (e.code === "permission-denied") { // te han quitado del grupo o ya no existe
+    if (e.code !== "permission-denied" || avisado) return;
+    avisado = true;
+    // Puede ser un instante de desfase al crear o unirse: se comprueba otra vez antes de dar por perdido el grupo.
+    await new Promise((r) => setTimeout(r, 3000));
+    if (S.fid !== fid) return;
+    try { await getDoc(doc(db, "families", fid, "members", S.uid)); openFamily(fid); }
+    catch (x) {
+      if (x.code !== "permission-denied") return;
+      // De verdad ya no estás en el grupo (te han quitado o se ha borrado)
       await run(setDoc(doc(db, "users", S.uid), { families: arrayRemove(fid), current: null }, { merge: true }));
     }
   };
