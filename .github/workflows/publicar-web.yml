@@ -22,8 +22,11 @@ jobs:
       - run: npx vite build
       - run: bash scripts/armar-web.sh
       - uses: google-github-actions/auth@v2
+        if: ${{ !contains(env.WIF_PROVIDER, 'NUMERO_DEL_PROYECTO') }}   # hasta configurar Workload Identity no publica nada
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.WIF_CUENTA }}
       - run: npx -y firebase-tools@latest deploy --only hosting,firestore:rules,firestore:indexes --project nido-familia --non-interactive
+        if: ${{ !contains(env.WIF_PROVIDER, 'NUMERO_DEL_PROYECTO') }}   # hasta configurar Workload Identity no publica nada
       - run: npm install --no-save firebase-admin@13 web-push@3 && node scripts/avisos.mjs --claves
+        if: ${{ !contains(env.WIF_PROVIDER, 'NUMERO_DEL_PROYECTO') }}   # hasta configurar Workload Identity no publica nada

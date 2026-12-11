@@ -15,16 +15,21 @@ jobs:
   avisos:
     runs-on: ubuntu-latest
     timeout-minutes: 4
+    # Mientras no esté configurado Workload Identity, los pasos se saltan (sin errores cada 5 minutos)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
+        if: ${{ !contains(env.WIF_PROVIDER, 'NUMERO_DEL_PROYECTO') }}   # hasta configurar Workload Identity no publica nada
         with: { node-version: 22 }
       - run: npm install --no-save firebase-admin@13 web-push@3
+        if: ${{ !contains(env.WIF_PROVIDER, 'NUMERO_DEL_PROYECTO') }}   # hasta configurar Workload Identity no publica nada
       - uses: google-github-actions/auth@v2
+        if: ${{ !contains(env.WIF_PROVIDER, 'NUMERO_DEL_PROYECTO') }}   # hasta configurar Workload Identity no publica nada
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.WIF_CUENTA }}
       - run: node scripts/avisos.mjs
+        if: ${{ !contains(env.WIF_PROVIDER, 'NUMERO_DEL_PROYECTO') }}   # hasta configurar Workload Identity no publica nada
       # GitHub apaga las tareas programadas de un repositorio público tras 60 días sin cambios.
       # Una vez al día se "reactiva" a sí misma para que los avisos no se paren nunca.
       - name: Seguir activo
