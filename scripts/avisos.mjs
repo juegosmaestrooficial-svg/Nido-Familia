@@ -149,7 +149,9 @@ for (const m of msgs.docs) {
 }
 
 // 4b) Alguien pide entrar con el código general: aviso a los administradores del grupo
-const pide = await db.collectionGroup('solicitudes').where('avisado', '==', false).limit(100).get();
+// (mientras Firebase prepara el índice nuevo, esta consulta puede fallar unos minutos: se salta sin parar el resto)
+const pide = await db.collectionGroup('solicitudes').where('avisado', '==', false).limit(100).get()
+  .catch((e) => { console.warn('Solicitudes: aún no disponible', e.message); return { docs: [], size: 0 }; });
 for (const p of pide.docs) {
   const fid = p.ref.parent.parent.id;
   try {
