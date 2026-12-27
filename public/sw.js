@@ -28,6 +28,7 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith('/__/')) return;
 
   // Páginas: primero internet, pero si en 3,5 s no responde, la copia guardada (la app es la misma página).
+  if (url.pathname.startsWith('/demo')) return; // la demo no se guarda: así nunca se confunde con la app de verdad
   if (req.mode === 'navigate') {
     e.respondWith((async () => {
       const red = fetch(req, { cache: 'no-store' }).then((r) => { if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put('/index.html', copy)); } return r; });

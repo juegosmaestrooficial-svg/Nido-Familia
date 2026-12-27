@@ -14,6 +14,8 @@ import { festivoDe, festivosDe, COMUNIDADES, ZONAS, nombreRegion, partes, faltaZ
 // VITE_EMULADOR solo existe en la versión de pruebas (GitHub, rama de pruebas): usa el simulador de Firebase,
 // nunca el proyecto real. En la web publicada no está, y este código ni siquiera entra en el archivo final.
 const EMU = import.meta.env.VITE_EMULADOR;
+// VITE_DEMO: versión de demostración (/demo) con datos guardados solo en el navegador y selector de persona.
+const DEMO = import.meta.env.VITE_DEMO;
 const app = initializeApp(EMU ? { ...firebaseConfig, projectId: "demo-nido" } : firebaseConfig);
 const auth = getAuth(app);
 if (EMU) connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
@@ -50,8 +52,9 @@ const expiraEn = () => Timestamp.fromMillis(Date.now() + INV_DIAS * 864e5);
 const genCode = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => CODE_CHARS[b % CODE_CHARS.length]).join("");
 const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
-const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+// En la demo, lo que se recuerda en el móvil va aparte, para no mezclarlo con la app de verdad
+const lsGet = (k) => { try { return localStorage.getItem(DEMO ? "demo." + k : k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(DEMO ? "demo." + k : k, v); } catch (e) {} };
 
 function toast(msg, t = 5000) { const el = $("#toast"); el.textContent = msg; el.classList.add("show"); clearTimeout(toast.h); toast.h = setTimeout(() => el.classList.remove("show"), t); }
 async function run(p, ok) { try { await p; if (ok) toast(ok); } catch (e) { console.error(e); toast("No se pudo guardar (" + (e.code || e.message) + ")"); } }
@@ -118,7 +121,7 @@ function misAvisos() {
   for (const off of [0, 1]) {
     const f = addDays(today(), off), base = off * 1440, cuando = off ? "Mañana a las " : "Empieza a las ";
     S.events.filter((e) => ocurre(e, f)).forEach((e) => evAlerts(e, f).forEach((x) => x.to.includes(uid) && out.push({ ...x, at: base + x.at, cuando })));
-    S.meds.filter((m) => medOnF(m, f) && (m.notify || []).includes(uid)).forEach((m) => { const a = antes(m, "aviso"); if (a >= 0) times(m).forEach((t) => out.push({ at: base + toMin(t) - a, t, label: m.name, sub: nm(m.person), cuando })); });
+    S.meds.filter((m) => medOnF(m, f) && (m.notify || []).includes(uid)).forEach((m) => { const a = antes(m, "aviso"); if (a >= 0) times(m).forEach((t) => { if (!off && S.log[logKey(m.id, t)]) return; /* ya dada */ out.push({ at: base + toMin(t) - a, t, label: m.name, sub: nm(m.person), cuando }); }); });
     S.tasks.filter((t) => t.time && t.who === uid && (off ? t.days?.includes(dowDe(f)) || t.date === f : taskToday(t) && !taskDone(t))).forEach((t) => { const a = antes(t, "aviso"); if (a >= 0) out.push({ at: base + toMin(t.time) - a, t: t.time, label: t.title, sub: "Tarea", cuando }); });
   }
   return out.filter((a) => a.at >= n && a.at < 1440).sort((a, b) => a.at - b.at);
@@ -469,6 +472,7 @@ async function suscribir() {
   lsSet("nido.push", "1");
 }
 async function enablePush() {
+  if (DEMO) return toast("En la demo no hay avisos al móvil. En la app de verdad, aquí se activan.");
   if (!pushPosible()) {
     if (isIOS && !standalone) return openSheet("ios");
     return toast("Este navegador no permite avisos. Prueba con Chrome o instala la app.");
@@ -479,6 +483,7 @@ async function enablePush() {
   catch (e) { console.error(e); toast("No se pudieron activar los avisos (" + (e.code || e.message) + ")"); }
 }
 async function refreshPushToken() {
+  if (DEMO) return;
   if (pushPosible() && Notification.permission === "granted") suscribir().catch(() => {});
 }
 const pushOn = () => window.Notification?.permission === "granted" && lsGet("nido.push") === "1";
@@ -486,7 +491,7 @@ const pushOn = () => window.Notification?.permission === "granted" && lsGet("nid
 /* ---------- Instalar ---------- */
 addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; schedule(); });
 addEventListener("appinstalled", () => { installEvt = null; toast("Nido instalada en tu pantalla de inicio."); });
-if ("serviceWorker" in navigator) swReg().catch(() => {});
+if ("serviceWorker" in navigator && !DEMO) swReg().catch(() => {});
 addEventListener("online", () => ($("#offline").hidden = true));
 addEventListener("offline", () => ($("#offline").hidden = false));
 
@@ -494,6 +499,7 @@ addEventListener("offline", () => ($("#offline").hidden = false));
  * Ningún sistema (Android 13+, iPhone) deja a una app activar notificaciones sin que la persona
  * pulse "Permitir" una vez. Por eso es un paso obligatorio nada más entrar, no un ajuste escondido. */
 function pushGate() {
+  if (DEMO) return false;
   if (lsGet("nido.pushDone") === "1") return false;
   if (!("Notification" in window)) return isIOS && !standalone; // iPhone en Safari: primero hay que instalarla
   return Notification.permission === "default";
@@ -512,7 +518,7 @@ function viewPushGate() {
       : `<div style="margin-top:16px"><button class="btn" data-act="gate" style="width:100%;min-height:52px;font-size:17px">Activar avisos</button></div>`}</div>
     <p class="sub">${ios ? "En iPhone los avisos solo funcionan con la app en la pantalla de inicio." : "Tu móvil preguntará si permites las notificaciones: pulsa «Permitir». Si algún día quieres silenciarlas, se hace desde los ajustes del móvil, como con cualquier app."}</p>`;
 }
-const pushBlocked = () => "Notification" in window && Notification.permission === "denied";
+const pushBlocked = () => !DEMO && "Notification" in window && Notification.permission === "denied";
 
 /* ---------- Pintar ---------- */
 function render() {
@@ -951,6 +957,7 @@ async function act(a, b) {
     try { await navigator.clipboard.writeText(inviteText()); toast("Invitación copiada."); } catch (e) { toast(inviteText(), 12000); }
     return;
   }
+  if (a === "google" && DEMO) return toast("En la demo no hace falta cuenta.");
   if (a === "google") {
     const p = new GoogleAuthProvider();
     try { await linkWithPopup(auth.currentUser, p); toast("Cuenta vinculada con Google."); render(); }

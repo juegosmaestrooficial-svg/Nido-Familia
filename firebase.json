@@ -12,6 +12,10 @@
     "cleanUrls": true,
     "rewrites": [
       {
+        "source": "/demo/**",
+        "destination": "/demo/index.html"
+      },
+      {
         "source": "/unirse/**",
         "destination": "/index.html"
       }
