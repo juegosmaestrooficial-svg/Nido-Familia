@@ -27,7 +27,8 @@ jobs:
       - run: node scripts/probar.mjs || true
       - run: VITE_EMULADOR=1 npx vite build --outDir dist-emu
       - run: pip install playwright==1.55.0 && python -m playwright install --with-deps chromium
-      - run: npx -y firebase-tools@14 emulators:exec --only firestore,auth --project demo-nido "bash pruebas/ci.sh" || echo "RESULTADO: HAY FALLOS (mira arriba)"
+      - run: |
+          npx -y firebase-tools@14 emulators:exec --only firestore,auth --project demo-nido "bash pruebas/ci.sh" || echo "RESULTADO - HAY FALLOS, mira arriba"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: capturas, path: capturas, if-no-files-found: ignore }
