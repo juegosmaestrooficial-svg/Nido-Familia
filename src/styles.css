@@ -147,3 +147,13 @@ main{padding-bottom:160px}
 .faltah{display:block;font-size:19px;line-height:1.2;margin-bottom:2px}
 .faltatxt{color:#b42318!important}
 .cambio{display:inline-block;font-size:12px;font-weight:700;background:var(--sun);color:#3d2e00;border-radius:6px;padding:1px 6px;margin:0 8px 0 -4px}
+/* Medicinas: quién y cuándo */
+.dada{color:var(--okD);font-weight:600}
+.card.done .dada{color:#fff}
+.tomas{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.card.ok{border-color:var(--ok)}
+/* Cabecera de sección con dos botones (Notas en Hoy) */
+.secb{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+/* Enlaces personales */
+.invita{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
+.invita .sub{flex-basis:100%}

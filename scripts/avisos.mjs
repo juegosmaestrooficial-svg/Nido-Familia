@@ -8,7 +8,7 @@
 import { initializeApp, applicationDefault } from 'firebase-admin/app';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import webpush from 'web-push';
-import { TZS, localParts, REPEAT_MIN, MAX_REPEATS, destinatarios } from '../src/alarmas.js';
+import { TZS, localParts, REPEAT_MIN, MAX_REPEATS, destinatarios, ADELANTO, LEAD, addDays } from '../src/alarmas.js';
 
 const PROJECT = process.env.FIREBASE_PROJECT || 'nido-familia-app';
 const SOLO_CLAVES = process.argv.includes('--claves');
@@ -36,6 +36,9 @@ const ultima = (await reloj.get()).get('ultima')?.toDate?.() || new Date(ahora.g
 const desde = Math.max(ultima.getTime(), ahora.getTime() - 30 * 60000);
 const minutos = [];
 for (let t = Math.floor(desde / 60000) * 60000 + 60000; t <= ahora.getTime(); t += 60000) minutos.push(new Date(t));
+// Los avisos con poca antelación (a la hora, 10 min) se adelantan hasta ADELANTO minutos: mejor un poco antes que tarde.
+const futuros = [];
+for (let t = Math.floor(ahora.getTime() / 60000) * 60000 + 60000; t <= ahora.getTime() + ADELANTO * 60000; t += 60000) futuros.push(new Date(t));
 let enviados = 0;
 
 /** Guarda la entrega y manda la notificación a todos los móviles de una persona. */
@@ -70,10 +73,14 @@ async function aMiembros(fid, ids, titulo, texto, tag) {
 
 // 2) Avisos programados
 const claves2 = new Map(); // clave → fecha local (para "hasta" y para no repetir)
-for (const tz of TZS) for (const m of minutos) {
+const adelantadas = new Set(); // claves de los próximos minutos: solo valen para avisos de poca antelación
+for (const tz of TZS) for (const [lista, fut] of [[minutos, false], [futuros, true]]) for (const m of lista) {
   const lp = localParts(m, tz);
-  claves2.set(`${tz}|w${lp.dow}|${lp.hm}`, lp.date);
-  claves2.set(`${tz}|d${lp.date}|${lp.hm}`, lp.date);
+  for (const k of [`${tz}|w${lp.dow}|${lp.hm}`, `${tz}|d${lp.date}|${lp.hm}`]) {
+    if (claves2.has(k)) continue;
+    claves2.set(k, lp.date);
+    if (fut) adelantadas.add(k);
+  }
 }
 const lista = [...claves2.keys()];
 const vistos = new Set();
@@ -87,8 +94,11 @@ for (let i = 0; i < lista.length; i += 30) {
     for (const s of slots) {
       const k = s.date ? `${tz}|d${s.date}|${s.hm}` : `${tz}|w${s.dow}|${s.hm}`;
       const fecha = claves2.get(k);
-      if (!fecha || (s.until && fecha > s.until)) continue;
-      if (s.kind !== 'shopwarn' && skip.includes(fecha)) continue; // ese día no se hace (festivo, compra cambiada…)
+      if (!fecha) continue;
+      if (adelantadas.has(k) && !((s.lead ?? LEAD) <= 10)) continue; // aún no toca: solo se adelantan los de poca antelación
+      const dia = addDays(fecha, -(s.off || 0)); // día de la actividad (el aviso puede caer la víspera)
+      if (s.until && dia > s.until) continue;
+      if (s.kind !== 'shopwarn' && skip.includes(dia)) continue; // ese día no se hace (festivo, compra cambiada…)
       // Una sola vez por aviso y día, aunque dos rondas se solapen
       const marca = db.doc(`enviados/${fid}_${d.id}_${fecha}_${s.hm.replace(':', '')}_${s.kind}`);
       if (!PRUEBA) { try { await marca.create({ fecha: FieldValue.serverTimestamp() }); } catch (e) { continue; } }
@@ -138,6 +148,18 @@ for (const m of msgs.docs) {
   if (!PRUEBA) await m.ref.update({ enviado: true });
 }
 
+// 4b) Alguien pide entrar con el código general: aviso a los administradores del grupo
+const pide = await db.collectionGroup('solicitudes').where('avisado', '==', false).limit(100).get();
+for (const p of pide.docs) {
+  const fid = p.ref.parent.parent.id;
+  try {
+    const admins = (await db.collection(`families/${fid}/members`).where('admin', '==', true).get()).docs.map((x) => x.id);
+    const fam = await db.doc(`families/${fid}`).get();
+    enviados += await aMiembros(fid, admins, `Quiere entrar en ${fam.get('name') || 'tu grupo'}`, `${String(p.get('name') || 'Alguien').slice(0, 40)} ha usado el código del grupo. Entra en Nido para aceptarle o rechazarle.`, `pide-${p.id}`);
+  } catch (err) { console.error('Fallo en solicitud', p.ref.path, err.message); }
+  if (!PRUEBA) await p.ref.update({ avisado: true });
+}
+
 // 5) Limpieza y hora de esta ronda
 if (!PRUEBA) {
   const viejas = await db.collection('entregas').where('expira', '<', Timestamp.now()).limit(300).get();
@@ -145,4 +167,4 @@ if (!PRUEBA) {
   const b = db.batch(); [...viejas.docs, ...viejos.docs].forEach((x) => b.delete(x.ref)); if (viejas.size || viejos.size) await b.commit();
   await reloj.set({ ultima: Timestamp.fromDate(ahora) });
 }
-console.log(`Avisos: ${minutos.length} min revisados, ${vistos.size} con aviso, ${repetir.size} repetidos, ${msgs.size} mensajes, ${enviados} notificaciones entregadas`);
+console.log(`Avisos: ${minutos.length} min revisados, ${vistos.size} con aviso, ${repetir.size} repetidos, ${msgs.size} mensajes, ${pide.size} solicitudes, ${enviados} notificaciones entregadas`);

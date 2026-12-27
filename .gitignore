@@ -4,3 +4,6 @@ hosting/
 .DS_Store
 *.log
 .firebase/
+dist-emu/
+capturas/
+__pycache__/

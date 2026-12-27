@@ -5,7 +5,12 @@
 // con sus "slots" (día de la semana o fecha + hora local) y unas "keys" que el envío
 // busca cada 5 minutos: `${zona}|w${díaSemana}|${HH:MM}` o `${zona}|d${AAAA-MM-DD}|${HH:MM}`.
 
-export const LEAD = 30;                 // único aviso posible: 30 minutos antes
+export const LEAD = 30;                 // aviso por defecto (y el de todo lo que ya existía): 30 minutos antes
+/** Antelaciones posibles, en minutos: a la hora, 10 min, 30 min, 1 h, 2 h, el día antes. */
+export const OPC_AVISO = [0, 10, 30, 60, 120, 1440];
+/** Los avisos con poca antelación (a la hora, 10 min) se mandan hasta 5 min antes, porque GitHub puede ir con retraso. */
+export const ADELANTO = 5;
+export const avisoTxt = (m) => (m === 0 ? 'a la hora' : m === 1440 ? 'el día antes' : m >= 60 ? `${m / 60} h antes` : `${m} min antes`);
 export const REPEAT_MIN = 5;            // "Repetir en 5 min"
 export const MAX_REPEATS = 6;
 export const TZS = ['Europe/Madrid', 'Atlantic/Canary'];
@@ -34,40 +39,54 @@ export function shift(hm, lead, dow, date) {
   return { hm: fmt(m), dow: dow == null ? null : (((dow + dd) % 7) + 7) % 7, date: date ? addDays(date, dd) : null, off: dd };
 }
 
-/** ¿Tiene aviso? Antes había varios minutos posibles; ahora cualquier valor >= 0 es "30 min antes". */
+/** ¿Tiene algún aviso? alert < 0 = "No avisar" (así lo guardaban también las versiones anteriores de la app). */
 export const avisa = (d) => !(Number(d.alert) < 0);
+/** Antelación de un aviso concreto (campo 'aviso', o 'avisoR'/'avisoP' en actividades). -1 = sin aviso.
+ *  Lo que se creó antes de esta opción no tiene el campo: sigue en 30 minutos. */
+export function antes(d, campo) {
+  if (!avisa(d)) return -1;
+  const v = d[campo];
+  if (v == null || v === '') return LEAD;
+  const n = Number(v);
+  return n === -1 || OPC_AVISO.includes(n) ? n : LEAD;
+}
 
 /** Lista de avisos (slots) que genera un documento. */
 export function buildSlots(col, d, names = {}) {
   const out = [];
   const nm = (id) => names[id] || '';
   const days = Array.isArray(d.days) ? d.days.filter((x) => x >= 0 && x <= 6) : [];
-  const add = (hm, notify, title, body, extra = {}) => {
+  // lead: minutos de antelación (0 = a la hora, 1440 = el día antes). El texto dice la hora, no "en X min",
+  // para que siga siendo correcto aunque el aviso llegue unos minutos antes o después.
+  const add = (hm, lead, notify, title, body, extra = {}) => {
     notify = [...new Set(notify.filter(Boolean))];
-    if (!notify.length || Number.isNaN(toMin(hm))) return;
-    const base = { kind: col, title, body, notify, until: extra.until || null, ...(extra.role ? { role: extra.role } : {}) };
-    if (d.date && col !== 'meds') out.push({ ...base, ...shift(hm, LEAD, null, d.date) });
-    else days.forEach((w) => out.push({ ...base, ...shift(hm, LEAD, w, null) }));
+    if (lead < 0 || !notify.length || Number.isNaN(toMin(hm))) return;
+    if (lead === 1440) title = `Mañana · ${title}`;
+    const base = { kind: col, title, body, notify, lead, until: extra.until || null, ...(extra.role ? { role: extra.role } : {}) };
+    if (d.date && col !== 'meds') out.push({ ...base, ...shift(hm, lead, null, d.date) });
+    else days.forEach((w) => out.push({ ...base, ...shift(hm, lead, w, null) }));
   };
   if (!avisa(d)) return out;
 
   if (col === 'events') {
-    // Quien LLEVA: 30 min antes del inicio. Quien RECOGE: 30 min antes del fin. Otros: 30 min antes del inicio.
+    // Quien LLEVA: antes del inicio. Quien RECOGE: antes del fin. Cada uno con su antelación. Otros: como quien lleva.
     const kids = (d.who || []).map(nm).filter(Boolean).join(', ');
     const k = kids ? ` (${kids})` : '';
     const place = d.place ? ` · ${d.place}` : '';
-    if (d.resp) add(d.time, [d.resp], `Llevar: ${d.title || 'actividad'}${k} · ${d.time}`, `Te toca llevar${place} · empieza en 30 min`, { role: 'resp' });
-    if (d.pick && !Number.isNaN(toMin(d.end))) add(d.end, [d.pick], `Recoger: ${d.title || 'actividad'}${k} · ${d.end}`, `Te toca recoger${place} · termina en 30 min`, { role: 'pick' });
+    const aR = antes(d, 'avisoR'), aP = antes(d, 'avisoP');
+    if (d.resp) add(d.time, aR, [d.resp], `Llevar: ${d.title || 'actividad'}${k} · ${d.time}`, `Te toca llevar${place} · empieza a las ${d.time}`, { role: 'resp' });
+    if (d.pick && !Number.isNaN(toMin(d.end))) add(d.end, aP, [d.pick], `Recoger: ${d.title || 'actividad'}${k} · ${d.end}`, `Te toca recoger${place} · termina a las ${d.end}`, { role: 'pick' });
     const others = (d.notify || []).filter((x) => x && x !== d.resp && x !== d.pick);
-    add(d.time, others, `${d.title || 'Actividad'}${k} · ${d.time}`,
-      [d.resp && nm(d.resp) ? `Lleva: ${nm(d.resp)}` : '', d.pick && nm(d.pick) ? `Recoge: ${nm(d.pick)}` : '', d.place || '', 'Empieza en 30 min'].filter(Boolean).join(' · '));
+    add(d.time, aR >= 0 ? aR : LEAD, others, `${d.title || 'Actividad'}${k} · ${d.time}`,
+      [d.resp && nm(d.resp) ? `Lleva: ${nm(d.resp)}` : '', d.pick && nm(d.pick) ? `Recoge: ${nm(d.pick)}` : '', d.place || '', `Empieza a las ${d.time}`].filter(Boolean).join(' · '));
   }
   if (col === 'meds') {
+    const a = antes(d, 'aviso');
     parseTimes(d.times).forEach((t) =>
-      add(t, d.notify || [], `Toma: ${d.name || 'medicamento'} · ${t}`, [nm(d.person), d.dose, 'en 30 min'].filter(Boolean).join(' · '), { until: d.until || null }));
+      add(t, a, d.notify || [], `Toma: ${d.name || 'medicamento'} · ${t}`, [nm(d.person), d.dose, `a las ${t}`].filter(Boolean).join(' · '), { until: d.until || null }));
   }
   if (col === 'tasks' && d.time) {
-    add(d.time, [...(d.notify || []), ...(d.who ? [d.who] : [])], `Tarea: ${d.title || ''} · ${d.time}`, d.who ? `Le toca a ${nm(d.who)} · en 30 min` : 'En 30 min');
+    add(d.time, antes(d, 'aviso'), [...(d.notify || []), ...(d.who ? [d.who] : [])], `Tarea: ${d.title || ''} · ${d.time}`, d.who ? `Le toca a ${nm(d.who)} · a las ${d.time}` : `A las ${d.time}`);
   }
   return out;
 }

@@ -1,7 +1,7 @@
 // Pruebas de la lógica de avisos (sin Firebase). Se ejecutan antes de cada publicación: node scripts/probar.mjs
 import assert from 'node:assert';
-import { buildSlots, shopSlots, alarmDoc, shift, localParts, parseTimes, replaceRefs, slotKey, dowDe, cambiosDe, destinatarios } from '../src/alarmas.js';
-import { festivoDe } from '../src/festivos.js';
+import { buildSlots, shopSlots, alarmDoc, shift, localParts, parseTimes, replaceRefs, slotKey, dowDe, cambiosDe, destinatarios, antes, avisoTxt, addDays } from '../src/alarmas.js';
+import { festivoDe, festivosDe, COMUNIDADES, ZONAS, nombreRegion, faltaZona } from '../src/festivos.js';
 
 const N = { e: 'Erik', m: 'Mamá', o: 'Oihan', p: 'Papá', g: 'Germán' };
 
@@ -18,7 +18,8 @@ const llevar = fut.find((s) => s.title.startsWith('Llevar'));
 const recoger = fut.find((s) => s.title.startsWith('Recoger'));
 assert.deepStrictEqual(llevar.notify, ['e']); assert.strictEqual(llevar.hm, '18:00');
 assert.strictEqual(llevar.title, 'Llevar: Fútbol (Oihan) · 18:30');
-assert.strictEqual(llevar.body, 'Te toca llevar · Polideportivo · empieza en 30 min');
+assert.strictEqual(llevar.body, 'Te toca llevar · Polideportivo · empieza a las 18:30');
+assert.strictEqual(llevar.lead, 30);
 assert.deepStrictEqual(recoger.notify, ['m']); assert.strictEqual(recoger.hm, '19:30');
 // Los valores antiguos (15, 0…) cuentan como "30 min antes"; -1 es "No avisar"
 assert.strictEqual(buildSlots('events', { title: 'X', time: '10:00', days: [1], alert: 15, resp: 'p' }, N)[0].hm, '09:30');
@@ -87,4 +88,79 @@ assert.deepStrictEqual(destinatarios({ notify: ['x'] }, '2026-12-30', cb), ['x']
 const noche = buildSlots('events', { title: 'Tren', time: '00:15', days: [4], alert: 30, resp: 'e' }, N)[0];
 assert.strictEqual(noche.off, -1);
 assert.deepStrictEqual(destinatarios(noche, '2026-12-30', { '2026-12-31|resp': 'p' }), ['p']);
-console.log('Avisos: todas las pruebas pasan ✔');
+
+// ---- Punto 4: avisos con más opciones ----
+// Lo que ya existía (sin campo nuevo) sigue en 30 min; "No avisar" se respeta
+assert.strictEqual(antes({ alert: 30 }, 'avisoR'), 30);
+assert.strictEqual(antes({ alert: 15 }, 'aviso'), 30);
+assert.strictEqual(antes({ alert: -1, avisoR: 10 }, 'avisoR'), -1);
+assert.strictEqual(antes({ alert: 30, avisoR: 0 }, 'avisoR'), 0);
+assert.strictEqual(antes({ alert: 30, avisoR: 45 }, 'avisoR'), 30); // valor raro → 30
+assert.strictEqual(antes({ alert: 30, avisoP: -1 }, 'avisoP'), -1);
+assert.deepStrictEqual([0, 10, 30, 60, 120, 1440].map(avisoTxt), ['a la hora', '10 min antes', '30 min antes', '1 h antes', '2 h antes', 'el día antes']);
+// Lleva: 10 min antes; recoge: a la hora
+const dist = buildSlots('events', { title: 'Piscina', time: '17:00', end: '18:00', days: [2], alert: 30, avisoR: 10, avisoP: 0, resp: 'e', pick: 'm' }, N);
+assert.strictEqual(dist.find((x) => x.role === 'resp').hm, '16:50');
+assert.strictEqual(dist.find((x) => x.role === 'pick').hm, '18:00');
+assert.strictEqual(dist.find((x) => x.role === 'pick').lead, 0);
+// Solo a quien recoge (quien lleva: "No avisar")
+const solo = buildSlots('events', { title: 'Piscina', time: '17:00', end: '18:00', days: [2], alert: 30, avisoR: -1, avisoP: 60, resp: 'e', pick: 'm' }, N);
+assert.strictEqual(solo.length, 1); assert.strictEqual(solo[0].role, 'pick'); assert.strictEqual(solo[0].hm, '17:00');
+// El día antes: cita el jueves 14 de enero a las 17:00 → aviso el miércoles 13 a las 17:00
+const dia = buildSlots('events', { title: 'Dentista', time: '17:00', date: '2027-01-14', alert: 30, avisoR: 1440, resp: 'p' }, N)[0];
+assert.strictEqual(dia.date, '2027-01-13'); assert.strictEqual(dia.hm, '17:00'); assert.strictEqual(dia.off, -1);
+assert.ok(dia.title.startsWith('Mañana · Llevar: Dentista'));
+// Semanal el día antes: martes 17:00 → aviso lunes 17:00; un cambio de ese martes se aplica al aviso del lunes
+const sem = buildSlots('events', { title: 'Piscina', time: '17:00', days: [2], alert: 30, avisoR: 1440, resp: 'e' }, N)[0];
+assert.strictEqual(sem.dow, 1);
+assert.deepStrictEqual(destinatarios(sem, '2027-01-11', { '2027-01-12|resp': 'p' }), ['p']);
+// 1 h y 2 h antes, y medicamentos y tareas
+assert.strictEqual(buildSlots('meds', { name: 'J', times: '09:00', days: [1], alert: 30, aviso: 60, notify: ['p'] }, N)[0].hm, '08:00');
+assert.strictEqual(buildSlots('tasks', { title: 'T', who: 'g', days: [1], time: '21:00', alert: 30, aviso: 120 }, N)[0].hm, '19:00');
+assert.strictEqual(buildSlots('tasks', { title: 'T', who: 'g', days: [1], time: '21:00', alert: -1, aviso: 120 }, N).length, 0);
+// "Avisar también a" sigue a quien lleva; si quien lleva no quiere aviso, les llega 30 min antes
+const otros = buildSlots('events', { title: 'Inglés', time: '17:30', days: [5], alert: 30, avisoR: -1, notify: ['g'], resp: 'p' }, N);
+assert.strictEqual(otros.length, 1); assert.strictEqual(otros[0].hm, '17:00');
+
+// ---- Punto 6: festivos de toda España en 2027 (BOE-A-2026-21254) ----
+const DOW = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+// Días de la semana que da el BOE para cada fecha (comprobados uno a uno)
+const ESPERA_DIA = { '2027-01-01': 'vie', '2027-01-06': 'mié', '2027-02-02': 'mar', '2027-03-01': 'lun', '2027-03-10': 'mié', '2027-03-19': 'vie',
+  '2027-03-25': 'jue', '2027-03-26': 'vie', '2027-03-29': 'lun', '2027-04-23': 'vie', '2027-05-01': 'sáb', '2027-05-17': 'lun', '2027-05-27': 'jue',
+  '2027-05-31': 'lun', '2027-06-09': 'mié', '2027-06-17': 'jue', '2027-06-24': 'jue', '2027-07-28': 'mié', '2027-08-05': 'jue', '2027-08-16': 'lun',
+  '2027-09-08': 'mié', '2027-09-11': 'sáb', '2027-09-15': 'mié', '2027-09-17': 'vie', '2027-09-24': 'vie', '2027-10-04': 'lun', '2027-10-07': 'jue',
+  '2027-10-09': 'sáb', '2027-10-11': 'lun', '2027-10-12': 'mar', '2027-11-01': 'lun', '2027-12-06': 'lun', '2027-12-08': 'mié', '2027-12-25': 'sáb' };
+const regiones = [...Object.keys(COMUNIDADES).flatMap((c) => (ZONAS[c] ? Object.keys(ZONAS[c]).map((z) => (z ? `${c}-${z}` : c)) : [c]))];
+for (const r of regiones) {
+  const f27 = Object.keys(festivosDe(r)).filter((f) => f.startsWith('2027'));
+  // Cada comunidad tiene 12 fiestas laborales (más las 2 locales que añade cada familia)
+  assert.strictEqual(f27.length, 12, `${r}: ${f27.length} festivos`);
+  for (const f of f27) assert.strictEqual(DOW[dowDe(f)], ESPERA_DIA[f], `${r} ${f}`);
+}
+assert.strictEqual(Object.keys(festivosDe('ES-CN')).length, 11); // Canarias sin isla: falta la fiesta insular
+assert.ok(faltaZona('ES-CN') && !faltaZona('ES-CN-TF') && !faltaZona('ES-CT'));
+// Comunes a toda España
+for (const r of regiones) for (const f of ['2027-01-01', '2027-01-06', '2027-03-26', '2027-05-01', '2027-10-12', '2027-11-01', '2027-12-06', '2027-12-08', '2027-12-25']) assert.ok(festivosDe(r)[f], `${r} ${f}`);
+// Fechas propias que cambian entre comunidades
+const tiene = (r, f) => !!festivosDe(r)[f];
+const con = (f) => regiones.filter((r) => tiene(r, f)).map((r) => r.slice(0, 5)).filter((x, i, a) => a.indexOf(x) === i).sort();
+assert.deepStrictEqual(con('2027-03-19'), ['ES-GA', 'ES-MC', 'ES-MD', 'ES-NC', 'ES-VC']);                         // San José
+assert.deepStrictEqual(con('2027-03-29'), ['ES-CT', 'ES-IB', 'ES-NC', 'ES-PV', 'ES-RI', 'ES-VC']);                 // Lunes de Pascua
+assert.deepStrictEqual(con('2027-08-16'), ['ES-AN', 'ES-AR', 'ES-AS', 'ES-CL', 'ES-CN', 'ES-MD']);                 // lunes tras la Asunción
+assert.deepStrictEqual(con('2027-03-25').length, 17);                                                             // Jueves Santo: todas menos Cataluña y C. Valenciana
+assert.ok(!tiene('ES-CT', '2027-03-25') && !tiene('ES-VC', '2027-03-25'));
+// Arán: el Lunes de Pascua pasa al 17 de junio
+assert.ok(tiene('ES-CT', '2027-03-29') && !tiene('ES-CT-ARAN', '2027-03-29') && tiene('ES-CT-ARAN', '2027-06-17') && !tiene('ES-CT', '2027-06-17'));
+// Canarias: una fiesta por isla
+assert.deepStrictEqual(['TF', 'GC', 'LP', 'LZ', 'FV', 'EH', 'GO'].map((z) => Object.keys(festivosDe('ES-CN-' + z)).find((f) => !festivosDe('ES-CN')[f])),
+  ['2027-02-02', '2027-09-08', '2027-08-05', '2027-09-15', '2027-09-17', '2027-09-24', '2027-10-04']);
+// Cantabria 2027 queda igual que antes (y se mantiene 2026)
+assert.deepStrictEqual(Object.keys(festivosDe('ES-CB')).filter((f) => f.startsWith('2027')).sort(),
+  ['2027-01-01', '2027-01-06', '2027-03-25', '2027-03-26', '2027-05-01', '2027-07-28', '2027-09-15', '2027-10-12', '2027-11-01', '2027-12-06', '2027-12-08', '2027-12-25']);
+assert.strictEqual(festivoDe('2026-12-25', 'ES-CB').name, 'Navidad');
+assert.strictEqual(festivoDe('2027-03-25', 'ES-CT'), null);
+assert.strictEqual(nombreRegion('ES-CN-TF'), 'Canarias · Tenerife');
+assert.strictEqual(nombreRegion('ES-CT-ARAN'), "Cataluña · Val d'Aran");
+// Los festivos locales de la familia siguen funcionando con cualquier comunidad
+assert.strictEqual(festivoDe('2027-05-15', 'ES-MD', [{ date: '2027-05-15', name: 'San Isidro', tipo: 'festivo' }]).name, 'San Isidro');
+console.log('Avisos y festivos: todas las pruebas pasan ✔');

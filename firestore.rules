@@ -2,7 +2,8 @@ rules_version = '2';
 
 // Nido · reglas de seguridad
 // - Cada persona solo ve las familias de las que es miembro.
-// - Para entrar en una familia hace falta su código de invitación vigente.
+// - Para entrar en una familia: o un enlace personal (un solo uso, caduca a los 7 días), o el código
+//   general del grupo, que solo deja PEDIR entrar: un administrador tiene que aceptar.
 // - Solo los administradores cambian el grupo, el código o expulsan a alguien.
 // - Los avisos los envía GitHub Actions (scripts/avisos.mjs) con la cuenta de servicio, que no pasa por estas reglas.
 service cloud.firestore {
@@ -14,6 +15,9 @@ service cloud.firestore {
     function isMember(fid) { return signedIn() && exists(memPath(fid, request.auth.uid)); }
     function isAdmin(fid) { return isMember(fid) && get(memPath(fid, request.auth.uid)).data.admin == true; }
     function validName(n) { return n is string && n.size() > 0 && n.size() <= 40; }
+    function invPath(code) { return /databases/$(database)/documents/invites/$(code); }
+    // Un enlace personal vale si no ha caducado (los antiguos, sin fecha de caducidad, ya no valen).
+    function invVivo(inv) { return inv.get('expira', null) is timestamp && inv.expira > request.time; }
 
     match /users/{uid} {
       allow read, write: if signedIn() && request.auth.uid == uid;
@@ -46,21 +50,25 @@ service cloud.firestore {
       allow read, update, delete: if false;
     }
 
-    // Códigos de invitación: se pueden consultar uno a uno (no listar).
+    // Códigos de invitación: se pueden consultar uno a uno (no listar). Los personales caducados, ni eso.
     match /invites/{code} {
-      allow get: if signedIn();
+      allow get: if signedIn() && (resource == null || !('memberId' in resource.data) || invVivo(resource.data));
       allow list: if false;
-      // Código general del grupo (solo administradores) o código personal de alguien
-      // creado en el grupo que aún no ha entrado (cualquier miembro).
-      allow create: if signedIn() && (
-        (getAfter(famPath(request.resource.data.familyId)).data.code == code
-          && getAfter(memPath(request.resource.data.familyId, request.auth.uid)).data.admin == true)
-        ||
-        (request.resource.data.memberId is string
-          && existsAfter(memPath(request.resource.data.familyId, request.auth.uid))
-          && getAfter(memPath(request.resource.data.familyId, request.resource.data.memberId)).data.virtual == true
-          && getAfter(memPath(request.resource.data.familyId, request.resource.data.memberId)).data.code == code)
-      );
+      // Solo los administradores crean códigos: el general del grupo, o el personal de alguien
+      // creado en el grupo que aún no ha entrado (caduca como mucho a los 7 días).
+      allow create: if signedIn()
+        && getAfter(memPath(request.resource.data.familyId, request.auth.uid)).data.admin == true
+        && (
+          (getAfter(famPath(request.resource.data.familyId)).data.code == code
+            && !('memberId' in request.resource.data))
+          ||
+          (request.resource.data.memberId is string
+            && getAfter(memPath(request.resource.data.familyId, request.resource.data.memberId)).data.virtual == true
+            && getAfter(memPath(request.resource.data.familyId, request.resource.data.memberId)).data.code == code
+            && request.resource.data.expira is timestamp
+            && request.resource.data.expira > request.time
+            && request.resource.data.expira < request.time + duration.value(7 * 24 + 1, 'h'))
+        );
       allow delete: if isAdmin(resource.data.familyId)
         || (isMember(resource.data.familyId) && resource.data.memberId is string)
         // quien entra con su código personal lo gasta en el mismo lote
@@ -79,7 +87,8 @@ service cloud.firestore {
       allow delete: if false;
 
       match /members/{mid} {
-        allow read: if isMember(fid);
+        // Cada uno puede mirar su propia ficha (así sabe si ya le han aceptado); el resto, solo los miembros.
+        allow read: if isMember(fid) || (signedIn() && mid == request.auth.uid);
 
         allow create: if signedIn() && validName(request.resource.data.name) && (
           // 1) quien crea la familia se añade como administrador
@@ -87,20 +96,23 @@ service cloud.firestore {
             && getAfter(famPath(fid)).data.createdBy == request.auth.uid
             && request.resource.data.admin == true)
           ||
-          // 2) alguien se une con el código vigente
-          (mid == request.auth.uid
-            && request.resource.data.admin == false
-            && request.resource.data.virtual == false
-            && request.resource.data.joinCode == get(famPath(fid)).data.code)
-          ||
-          // 2b) alguien entra con su código personal y ocupa el hueco que le creó el grupo
+          // 2) alguien entra con su enlace personal (vigente) y ocupa el hueco que le creó el grupo.
+          //    El enlace se borra en el mismo lote, así que solo sirve una vez.
           (mid == request.auth.uid
             && request.resource.data.admin == false
             && request.resource.data.virtual == false
             && request.resource.data.claimedFrom is string
-            && get(/databases/$(database)/documents/invites/$(request.resource.data.joinCode)).data.familyId == fid
-            && get(/databases/$(database)/documents/invites/$(request.resource.data.joinCode)).data.memberId == request.resource.data.claimedFrom
+            && get(invPath(request.resource.data.joinCode)).data.familyId == fid
+            && get(invPath(request.resource.data.joinCode)).data.memberId == request.resource.data.claimedFrom
+            && invVivo(get(invPath(request.resource.data.joinCode)).data)
+            && !existsAfter(invPath(request.resource.data.joinCode))
             && get(memPath(fid, request.resource.data.claimedFrom)).data.virtual == true)
+          ||
+          // 2b) un administrador acepta a quien pidió entrar con el código general
+          (isAdmin(fid) && mid != request.auth.uid
+            && exists(/databases/$(database)/documents/families/$(fid)/solicitudes/$(mid))
+            && request.resource.data.admin == false
+            && request.resource.data.virtual == false)
           ||
           // 3) un miembro añade a alguien sin móvil (niño pequeño, abuela…)
           //    (también al crear el grupo, en el mismo lote: por eso existsAfter)
@@ -121,6 +133,20 @@ service cloud.firestore {
           // el hueco se borra en el mismo lote en que alguien lo ocupa
           || (signedIn() && resource.data.virtual == true
               && getAfter(memPath(fid, request.auth.uid)).data.claimedFrom == mid);
+      }
+
+      // Peticiones para entrar con el código general: las hace quien quiere entrar (solo la suya)
+      // y solo las ven y resuelven los administradores. Quien la pidió puede mirarla o retirarla.
+      match /solicitudes/{uid} {
+        allow create: if signedIn() && uid == request.auth.uid && !isMember(fid)
+          && request.resource.data.keys().hasOnly(['name', 'color', 'joinCode', 'at', 'avisado'])
+          && validName(request.resource.data.name)
+          && request.resource.data.joinCode == get(famPath(fid)).data.code
+          && request.resource.data.avisado == false;
+        allow get: if signedIn() && (uid == request.auth.uid || isAdmin(fid));
+        allow list: if isAdmin(fid);
+        allow delete: if isAdmin(fid) || (signedIn() && uid == request.auth.uid);
+        allow update: if false;
       }
 
       // Contenido compartido por toda la familia
