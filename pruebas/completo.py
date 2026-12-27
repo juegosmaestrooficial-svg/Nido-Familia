@@ -15,11 +15,13 @@ FAKE = _ahora.replace(hour=10, minute=0, second=0, microsecond=0)
 if FAKE > _ahora: FAKE -= datetime.timedelta(days=1)
 HOY, MANANA = FAKE.strftime('%Y-%m-%d'), (FAKE + datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 FAKE_MS = int(FAKE.timestamp() * 1000)
-fallos, errores = [], []
+fallos, errores, consola = [], [], []
 def P(*a): print(*a, flush=True)
 def OK(nombre, cond, extra=''):
     P(('  ✔ ' if cond else '  ✘ ') + nombre + (f'  [{extra}]' if extra and not cond else ''))
-    if not cond: fallos.append(nombre)
+    if not cond:
+        fallos.append(nombre)
+        for l in consola[-8:]: P('      consola:', l[:300])
 def estado():
     if EMU: return json.loads(subprocess.check_output(['node', 'pruebas/admin.mjs', 'estado']))['docs']
     return json.load(urllib.request.urlopen('http://localhost:4180/estado'))['docs']
@@ -38,6 +40,7 @@ with sync_playwright() as p:
         c = b.new_context(viewport={'width': 390, 'height': 844}, locale='es-ES', timezone_id='Europe/Madrid')
         pg = c.new_page(); pg.clock.install(time=FAKE)
         pg.on('pageerror', lambda e: errores.append(f'{nombre}: {e}'))
+        pg.on('console', lambda m: m.type in ('error', 'warning') and consola.append(f'{nombre} [{m.type}] {m.text}'))
         return pg
     A, B, C, X = sesion('Mamá'), sesion('Papá'), sesion('Abuela'), sesion('Desconocido')
     def gate(pg):
@@ -111,6 +114,8 @@ with sync_playwright() as p:
     B.screenshot(path=OUT + '/p7_papa_esperando.png', full_page=True)
     X.goto(f'{URL}/unirse/{general}'); X.wait_for_selector('#fJoin', timeout=30000)
     X.fill('#fJoin [name=name]', 'Desconocido'); X.click('#fJoin button:not([type=button])'); X.wait_for_timeout(2000)
+    OK('El desconocido también queda esperando', 'Esperando a que te acepten' in vista(X) and any(s['name'] == 'Desconocido' for s in docs(fid, 'solicitudes').values()), toast(X))
+    X.screenshot(path=OUT + '/p7_desconocido_esperando.png', full_page=True)
     tab(A, 'hoy'); A.wait_for_timeout(1500)
     OK('Mamá (administradora) ve «Piden entrar» con los dos', 'Piden entrar' in vista(A) and 'Desconocido' in vista(A))
     A.screenshot(path=OUT + '/p7_mama_piden_entrar.png', full_page=True)
