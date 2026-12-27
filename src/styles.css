@@ -116,13 +116,17 @@ header .top{align-items:flex-start}
 
 /* Pestañas abajo, con icono y nombre */
 nav{position:fixed;top:auto;left:0;right:0;bottom:0;z-index:8;background:var(--bg);border-top:1px solid var(--line);border-bottom:0;padding-bottom:env(safe-area-inset-bottom)}
-nav .wrap{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:0;padding:4px 2px;overflow:visible}
+nav .wrap{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:0;padding:4px 2px;overflow:visible}
 nav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:6px 0;border-radius:8px;font-size:11px;font-weight:600;color:var(--mute);background:none;min-height:54px}
 nav button svg{width:24px;height:24px}
 nav button span{white-space:nowrap}
 nav button[aria-current=true]{color:var(--coral);background:none}
 nav button[aria-current=true] svg{stroke-width:2.4}
 main{padding-bottom:160px}
+/* En iPhone (app en la pantalla de inicio), si la página es más corta que la pantalla (Tareas, Salud…)
+   la barra de abajo se quedaba un poco subida. La página ocupa siempre al menos toda la pantalla. */
+html{min-height:100%}
+body{min-height:100vh;min-height:100dvh}
 .fab{bottom:calc(78px + env(safe-area-inset-bottom))}
 .cartbar{bottom:calc(64px + env(safe-area-inset-bottom));padding-bottom:12px}
 
