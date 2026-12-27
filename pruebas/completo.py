@@ -38,7 +38,7 @@ with sync_playwright() as p:
     b = p.chromium.launch()
     def sesion(nombre):
         c = b.new_context(viewport={'width': 390, 'height': 844}, locale='es-ES', timezone_id='Europe/Madrid')
-        pg = c.new_page(); pg.clock.install(time=FAKE)
+        pg = c.new_page(); pg.clock.install(time=FAKE); pg.clock.resume()  # el reloj empieza a las 10:00 y sigue andando
         pg.on('pageerror', lambda e: errores.append(f'{nombre}: {e}'))
         pg.on('console', lambda m: m.type in ('error', 'warning') and consola.append(f'{nombre} [{m.type}] {m.text}'))
         return pg
