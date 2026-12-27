@@ -138,3 +138,12 @@ main{padding-bottom:160px}
 .card.warn .sub{color:#5c4600}
 .card.skipped{opacity:.6}
 .card.skipped .grow>b{text-decoration:line-through}
+
+/* «No puedo» / «Voy yo» */
+.turnos{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.card.hueco{background:#fff3c4;border-color:#d9a700;color:#3d2e00}
+.card.hueco .sub,.card.hueco .roles{color:#5c4600}
+.card.hueco .roles b{color:#3d2e00}
+.faltah{display:block;font-size:19px;line-height:1.2;margin-bottom:2px}
+.faltatxt{color:#b42318!important}
+.cambio{display:inline-block;font-size:12px;font-weight:700;background:var(--sun);color:#3d2e00;border-radius:6px;padding:1px 6px;margin:0 8px 0 -4px}

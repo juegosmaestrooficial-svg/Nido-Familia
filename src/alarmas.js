@@ -30,7 +30,8 @@ export function shift(hm, lead, dow, date) {
   let m = toMin(hm) - (Number(lead) || 0);
   let dd = 0;
   while (m < 0) { m += 1440; dd--; }
-  return { hm: fmt(m), dow: dow == null ? null : (((dow + dd) % 7) + 7) % 7, date: date ? addDays(date, dd) : null };
+  // off: días entre el aviso y la actividad (0 el mismo día, -1 si el aviso cae la víspera)
+  return { hm: fmt(m), dow: dow == null ? null : (((dow + dd) % 7) + 7) % 7, date: date ? addDays(date, dd) : null, off: dd };
 }
 
 /** ¿Tiene aviso? Antes había varios minutos posibles; ahora cualquier valor >= 0 es "30 min antes". */
@@ -44,7 +45,7 @@ export function buildSlots(col, d, names = {}) {
   const add = (hm, notify, title, body, extra = {}) => {
     notify = [...new Set(notify.filter(Boolean))];
     if (!notify.length || Number.isNaN(toMin(hm))) return;
-    const base = { kind: col, title, body, notify, until: extra.until || null };
+    const base = { kind: col, title, body, notify, until: extra.until || null, ...(extra.role ? { role: extra.role } : {}) };
     if (d.date && col !== 'meds') out.push({ ...base, ...shift(hm, LEAD, null, d.date) });
     else days.forEach((w) => out.push({ ...base, ...shift(hm, LEAD, w, null) }));
   };
@@ -55,8 +56,8 @@ export function buildSlots(col, d, names = {}) {
     const kids = (d.who || []).map(nm).filter(Boolean).join(', ');
     const k = kids ? ` (${kids})` : '';
     const place = d.place ? ` · ${d.place}` : '';
-    if (d.resp) add(d.time, [d.resp], `Llevar: ${d.title || 'actividad'}${k} · ${d.time}`, `Te toca llevar${place} · empieza en 30 min`);
-    if (d.pick && !Number.isNaN(toMin(d.end))) add(d.end, [d.pick], `Recoger: ${d.title || 'actividad'}${k} · ${d.end}`, `Te toca recoger${place} · termina en 30 min`);
+    if (d.resp) add(d.time, [d.resp], `Llevar: ${d.title || 'actividad'}${k} · ${d.time}`, `Te toca llevar${place} · empieza en 30 min`, { role: 'resp' });
+    if (d.pick && !Number.isNaN(toMin(d.end))) add(d.end, [d.pick], `Recoger: ${d.title || 'actividad'}${k} · ${d.end}`, `Te toca recoger${place} · termina en 30 min`, { role: 'pick' });
     const others = (d.notify || []).filter((x) => x && x !== d.resp && x !== d.pick);
     add(d.time, others, `${d.title || 'Actividad'}${k} · ${d.time}`,
       [d.resp && nm(d.resp) ? `Lleva: ${nm(d.resp)}` : '', d.pick && nm(d.pick) ? `Recoge: ${nm(d.pick)}` : '', d.place || '', 'Empieza en 30 min'].filter(Boolean).join(' · '));
@@ -102,12 +103,33 @@ export const slotKey = (tz, s) => (s.date ? `${tz}|d${s.date}|${s.hm}` : `${tz}|
 
 /** Documento que se guarda en families/{fid}/alarms/{col}_{id}. null = no hay avisos (se borra).
  *  skip: fechas en que no se hace (botón «No se hace este día», o compra cambiada de día). */
-export function alarmDoc(src, tz, slots, skip = []) {
+export function alarmDoc(src, tz, slots, skip = [], cambios = {}) {
   tz = zona(tz);
   if (!slots.length) return null;
   const a = { src, tz, slots, keys: [...new Set(slots.map((s) => slotKey(tz, s)))] };
   if (skip.length) a.skip = [...new Set(skip)].sort(); // fechas en que no se hace (p. ej. un festivo): no se avisa
+  if (Object.keys(cambios).length) a.cambios = cambios; // cambios de un solo día: {'AAAA-MM-DD|resp': uid, o '' si falta alguien}
   return a;
+}
+
+/** Cambios de un solo día de una actividad («No puedo» / «Voy yo»), desde hoy en adelante, para el envío de avisos. */
+export function cambiosDe(ev, desde) {
+  const out = {};
+  for (const [k, t] of Object.entries(ev.turnos || {})) {
+    const [f, rol] = k.split('_');
+    if (!t || (desde && f < desde) || !['resp', 'pick'].includes(rol)) continue;
+    out[`${f}|${rol}`] = t.a || '';
+  }
+  return out;
+}
+
+/** A quién va el aviso de un slot en una fecha, teniendo en cuenta los cambios de un día. null = a nadie. */
+export function destinatarios(slot, fechaAviso, cambios) {
+  if (!slot.role || !cambios) return slot.notify;
+  const dia = addDays(fechaAviso, -(slot.off || 0));
+  const c = cambios[`${dia}|${slot.role}`];
+  if (c === undefined) return slot.notify;
+  return c ? [c] : null;
 }
 
 /** Fecha, hora y día de la semana en una zona horaria. */

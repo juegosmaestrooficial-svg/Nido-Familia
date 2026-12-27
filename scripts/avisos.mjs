@@ -8,7 +8,7 @@
 import { initializeApp, applicationDefault } from 'firebase-admin/app';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import webpush from 'web-push';
-import { TZS, localParts, REPEAT_MIN, MAX_REPEATS } from '../src/alarmas.js';
+import { TZS, localParts, REPEAT_MIN, MAX_REPEATS, destinatarios } from '../src/alarmas.js';
 
 const PROJECT = process.env.FIREBASE_PROJECT || 'nido-familia-app';
 const SOLO_CLAVES = process.argv.includes('--claves');
@@ -83,7 +83,7 @@ for (let i = 0; i < lista.length; i += 30) {
     if (vistos.has(d.ref.path)) continue;
     vistos.add(d.ref.path);
     const fid = d.ref.parent.parent.id;
-    const { tz, slots = [], skip = [] } = d.data();
+    const { tz, slots = [], skip = [], cambios = null } = d.data();
     for (const s of slots) {
       const k = s.date ? `${tz}|d${s.date}|${s.hm}` : `${tz}|w${s.dow}|${s.hm}`;
       const fecha = claves2.get(k);
@@ -102,7 +102,9 @@ for (let i = 0; i < lista.length; i += 30) {
           const todos = (await db.collection(`families/${fid}/members`).get()).docs.map((x) => x.id);
           enviados += await aMiembros(fid, todos, s.title, `Faltan ${falta} ${falta === 1 ? 'producto' : 'productos'} en la lista`, `compra-${fecha}`);
         } else {
-          enviados += await aMiembros(fid, s.notify, s.title, s.body, `${d.id}-${fecha}-${s.hm}`);
+          // «No puedo» / «Voy yo»: ese día el aviso va a quien lo ha cogido (o a nadie si aún falta alguien)
+          const para = destinatarios(s, fecha, cambios);
+          if (para) enviados += await aMiembros(fid, para, s.title, s.body, `${d.id}-${fecha}-${s.hm}`);
         }
       } catch (e) { console.error('Fallo en aviso', d.ref.path, e.message); }
     }

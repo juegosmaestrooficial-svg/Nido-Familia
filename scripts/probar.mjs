@@ -1,14 +1,14 @@
 // Pruebas de la lógica de avisos (sin Firebase). Se ejecutan antes de cada publicación: node scripts/probar.mjs
 import assert from 'node:assert';
-import { buildSlots, shopSlots, alarmDoc, shift, localParts, parseTimes, replaceRefs, slotKey, dowDe } from '../src/alarmas.js';
+import { buildSlots, shopSlots, alarmDoc, shift, localParts, parseTimes, replaceRefs, slotKey, dowDe, cambiosDe, destinatarios } from '../src/alarmas.js';
 import { festivoDe } from '../src/festivos.js';
 
 const N = { e: 'Erik', m: 'Mamá', o: 'Oihan', p: 'Papá', g: 'Germán' };
 
 // Antelación de 30 min y cruce de medianoche
-assert.deepStrictEqual(shift('18:30', 30, 1, null), { hm: '18:00', dow: 1, date: null });
-assert.deepStrictEqual(shift('00:10', 30, 0, null), { hm: '23:40', dow: 6, date: null });
-assert.deepStrictEqual(shift('00:10', 30, null, '2027-01-01'), { hm: '23:40', dow: null, date: '2026-12-31' });
+assert.deepStrictEqual(shift('18:30', 30, 1, null), { hm: '18:00', dow: 1, date: null, off: 0 });
+assert.deepStrictEqual(shift('00:10', 30, 0, null), { hm: '23:40', dow: 6, date: null, off: -1 });
+assert.deepStrictEqual(shift('00:10', 30, null, '2027-01-01'), { hm: '23:40', dow: null, date: '2026-12-31', off: -1 });
 assert.deepStrictEqual(parseTimes('8:00, 20:30, mal'), ['08:00', '20:30']);
 
 // Fútbol de Oihan L y X de 18:30 a 20:00: lleva Erik, recoge Mamá
@@ -72,4 +72,19 @@ const pv2 = shopSlots({ days: [5], time: '10:00', skip: ['2026-12-25'], extra: [
 assert.ok(!pv2.some((x) => x.kind === 'shopwarn' && x.date === '2026-12-24'));
 assert.ok(pv2.some((x) => x.kind === 'shop' && x.date === '2026-12-23'));
 assert.deepStrictEqual(alarmDoc('settings/shop', 'Europe/Madrid', pv2, ['2026-12-25']).skip, ['2026-12-25']);
+// «No puedo» / «Voy yo»: solo ese día cambia a quién va el aviso
+const ev2 = { title: 'Fútbol', time: '18:30', end: '20:00', days: [3], alert: 30, who: ['o'], resp: 'e', pick: 'm',
+  turnos: { '2026-12-30_pick': { de: 'm', a: 'p', por: 'p' }, '2026-12-30_resp': { de: 'e', a: null, por: 'e' }, '2026-12-01_pick': { de: 'm', a: 'g' } } };
+const cb = cambiosDe(ev2, '2026-12-27');
+assert.deepStrictEqual(cb, { '2026-12-30|pick': 'p', '2026-12-30|resp': '' });
+const sl = buildSlots('events', ev2, N);
+const rec = sl.find((x) => x.role === 'pick'), lle = sl.find((x) => x.role === 'resp');
+assert.deepStrictEqual(destinatarios(rec, '2026-12-30', cb), ['p']);     // el miércoles 30 recoge Papá
+assert.deepStrictEqual(destinatarios(rec, '2027-01-06', cb), ['m']);     // la semana siguiente vuelve a Mamá
+assert.strictEqual(destinatarios(lle, '2026-12-30', cb), null);          // nadie lleva aún: no se avisa a Erik
+assert.deepStrictEqual(destinatarios({ notify: ['x'] }, '2026-12-30', cb), ['x']); // avisos antiguos sin rol: igual
+// Aviso que cae la víspera (actividad a las 00:15): el cambio se busca en el día de la actividad
+const noche = buildSlots('events', { title: 'Tren', time: '00:15', days: [4], alert: 30, resp: 'e' }, N)[0];
+assert.strictEqual(noche.off, -1);
+assert.deepStrictEqual(destinatarios(noche, '2026-12-30', { '2026-12-31|resp': 'p' }), ['p']);
 console.log('Avisos: todas las pruebas pasan ✔');

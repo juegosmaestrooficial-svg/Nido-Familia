@@ -4,10 +4,10 @@ import { getAuth, onAuthStateChanged, signInAnonymously, GoogleAuthProvider, lin
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection, onSnapshot, writeBatch,
-  serverTimestamp, arrayUnion, arrayRemove, deleteField, query, where, orderBy, limit, Timestamp
+  serverTimestamp, arrayUnion, arrayRemove, deleteField, query, where, orderBy, limit, Timestamp, runTransaction
 } from "firebase/firestore";
 import { firebaseConfig } from "./config.js";
-import { buildSlots, shopSlots, alarmDoc, replaceRefs, zona, avisa, LEAD, dowDe, addDays } from "./alarmas.js";
+import { buildSlots, shopSlots, alarmDoc, replaceRefs, zona, avisa, LEAD, dowDe, addDays, cambiosDe } from "./alarmas.js";
 import { festivoDe, REGIONES } from "./festivos.js";
 
 /* ---------- Firebase ---------- */
@@ -95,8 +95,9 @@ function evAlerts(e) {
   const a = LEAD, out = [];
   if (!avisa(e) || !e.time) return out;
   const kids = (e.who || []).filter(mem).map(nm).join(", "), k = kids ? ` (${kids})` : "";
-  if (e.resp) out.push({ at: toMin(e.time) - a, t: e.time, label: `Llevar: ${e.title}${k}`, sub: e.place || "", to: [e.resp] });
-  if (e.pick && e.end) out.push({ at: toMin(e.end) - a, t: e.end, label: `Recoger: ${e.title}${k}`, sub: e.place || "", to: [e.pick] });
+  const hoy = today(), r = quien(e, hoy, "resp"), p = quien(e, hoy, "pick");
+  if (r) out.push({ at: toMin(e.time) - a, t: e.time, label: `Llevar: ${e.title}${k}`, sub: e.place || "", to: [r] });
+  if (p && e.end) out.push({ at: toMin(e.end) - a, t: e.end, label: `Recoger: ${e.title}${k}`, sub: e.place || "", to: [p] });
   const others = (e.notify || []).filter((x) => x !== e.resp);
   if (others.length) out.push({ at: toMin(e.time) - a, t: e.time, label: e.title, sub: e.resp ? "Lleva: " + nm(e.resp) : "", to: others });
   return out;
@@ -165,10 +166,103 @@ const namesMap = () => Object.fromEntries(S.members.map((m) => [m.id, m.name]));
 function alarmOps(b, coll, id, data) {
   const ref = fdoc("alarms", `${coll}_${id}`);
   const slots = data ? (coll === "settings" ? shopPlanSlots(data) : buildSlots(coll, data, namesMap())) : [];
-  const a = alarmDoc(`${coll}/${id}`, zona(S.fam?.tz), slots, (data && data.skip) || []);
+  const a = alarmDoc(`${coll}/${id}`, zona(S.fam?.tz), slots, (data && data.skip) || [], coll === "events" && data ? cambiosDe(data, today()) : {});
   if (a) b.set(ref, a); else b.delete(ref);
 }
 const ALARM_COLS = ["events", "tasks", "meds"];
+
+/* ---------- «No puedo» / «Voy yo»: cambios de un solo día en quién lleva o recoge ----------
+ * Se guardan en la propia actividad: turnos["AAAA-MM-DD_resp" | "..._pick"] = { de, a, por, at }
+ *   de: a quién le tocaba · a: quién lo hace ese día (null = falta alguien) · por: quién hizo el cambio.
+ * Solo afecta a ese día; las demás semanas siguen igual. */
+const ROLES = { resp: ["lleva", "llevar", "lleve", "llevará", "llevas"], pick: ["recoge", "recoger", "recoja", "recogerá", "recoges"] };
+const tkey = (f, rol) => `${f}_${rol}`;
+const turno = (e, f, rol) => (f ? e.turnos?.[tkey(f, rol)] : null) || null;
+/** Quién lleva/recoge de verdad ese día (null si falta alguien). */
+const quien = (e, f, rol) => { const t = turno(e, f, rol); return t ? t.a || null : e[rol] || null; };
+const falta = (e, f, rol) => { const t = turno(e, f, rol); return !!t && !t.a; };
+const adulto = (m) => m && !m.virtual && m.adulto !== false;
+const soyAdulto = () => adulto(me());
+const paraQuien = (e) => (e.who || []).filter(mem).map(nm).join(" y ");
+const ocurre = (e, f) => (e.date ? e.date === f : (e.days || []).includes(dowDe(f))) && !(e.skip || []).includes(f);
+const cuandoTxt = (f) => (f === today() ? "hoy" : f === addDays(today(), 1) ? "mañana" : "el " + fechaLarga(f));
+const horaRol = (e, rol) => (rol === "pick" ? e.end || e.time : e.time);
+/** «Falta quien recoja a Lucía» (o la actividad si no es para nadie en concreto). */
+const faltaTxt = (e, rol) => { const k = paraQuien(e); return k ? `Falta quien ${ROLES[rol][2]} a ${k}` : `Falta quien ${ROLES[rol][2]} · ${e.title}`; };
+/** Actividades de los próximos 7 días en las que falta alguien. */
+function faltasProximas() {
+  const out = [];
+  for (let i = 0; i <= 7; i++) {
+    const f = addDays(today(), i);
+    for (const e of S.events) if (ocurre(e, f)) for (const rol of ["resp", "pick"]) if (falta(e, f, rol)) out.push({ e, f, rol });
+  }
+  return out;
+}
+/** Botones de una actividad un día concreto. */
+function turnoBtns(e, f) {
+  if (!f || f < today()) return "";
+  const out = [];
+  for (const rol of ["resp", "pick"]) {
+    if (rol === "pick" && !e.pick && !turno(e, f, "pick")) continue;
+    const t = turno(e, f, rol), q = quien(e, f, rol), V = ROLES[rol];
+    if (t && !t.a) {
+      if (soyAdulto()) out.push(`<button class="btn sm" data-voy="${esc(e.id)}|${f}|${rol}">Voy yo a ${V[1]}</button>`);
+      if (t.de === S.uid) out.push(`<button class="btn ghost sm" data-deshacer="${esc(e.id)}|${f}|${rol}">Al final puedo ${V[1]}</button>`);
+    } else if (q === S.uid) {
+      out.push(t && t.de !== S.uid
+        ? `<button class="btn ghost sm" data-deshacer="${esc(e.id)}|${f}|${rol}">Ya no puedo ${V[1]}</button>`
+        : `<button class="btn ghost sm" data-nopuedo="${esc(e.id)}|${f}|${rol}">No puedo ${V[1]}</button>`);
+    }
+  }
+  return out.length ? `<div class="turnos">${out.join("")}</div>` : "";
+}
+/** Avisos a los demás adultos (salen en la siguiente ronda de avisos, en unos minutos). */
+function avisoTurnoOps(tx, texto) {
+  const to = S.members.filter((m) => adulto(m) && m.id !== S.uid).map((m) => m.id);
+  if (to.length) tx.set(doc(fcol("notices")), { text: texto, to, by: S.uid, at: serverTimestamp(), enviado: false });
+}
+/** Cambia el turno de un día con una transacción: si dos personas pulsan a la vez, se lo queda la primera. */
+async function cambiarTurno(accion, id, f, rol) {
+  const ref = fdoc("events", id), V = ROLES[rol];
+  try {
+    const msg = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) throw new Error("Esta actividad ya no existe.");
+      const e = { id, ...snap.data() };
+      const t = turno(e, f, rol), k = tkey(f, rol), quienTxt = paraQuien(e) ? ` a ${paraQuien(e)}` : "";
+      const donde = `${e.title}, ${cuandoTxt(f)} a las ${horaRol(e, rol)}`;
+      let nuevo;
+      if (accion === "nopuedo") {
+        if (quien(e, f, rol) !== S.uid) throw new Error("Ya no te toca: alguien lo ha cambiado. Mira cómo ha quedado.");
+        nuevo = { de: e[rol] || S.uid, a: null, por: S.uid, at: Date.now() };
+        avisoTurnoOps(tx, `${me().name} no puede ${V[1]}${quienTxt} (${donde}). ¿Alguien puede? Entra en Nido y pulsa «Voy yo».`);
+      } else if (accion === "voy") {
+        if (!t || t.a) throw new Error(t && t.a ? `Ya lo ha cogido ${nm(t.a)}.` : `Ya no falta nadie: ${V[0]} ${nm(quien(e, f, rol))}.`);
+        nuevo = { ...t, a: S.uid, por: S.uid, at: Date.now() };
+        avisoTurnoOps(tx, `${me().name} ${V[3]}${quienTxt} (${donde}).`);
+      } else if (accion === "deshacer") {
+        if (t && !t.a && t.de === S.uid) { nuevo = null; avisoTurnoOps(tx, `Al final ${me().name} sí puede ${V[1]}${quienTxt} (${donde}). Ya no hace falta nadie.`); }
+        else if (t && t.a === S.uid && t.de !== S.uid) { nuevo = { ...t, a: null, por: S.uid, at: Date.now() }; avisoTurnoOps(tx, `${me().name} al final no puede ${V[1]}${quienTxt} (${donde}). ¿Alguien puede? Entra en Nido y pulsa «Voy yo».`); }
+        else throw new Error("Esto ya ha cambiado. Mira cómo ha quedado.");
+      }
+      const turnos = { ...(e.turnos || {}) };
+      if (nuevo) turnos[k] = nuevo; else delete turnos[k];
+      // limpia cambios de días pasados
+      for (const x of Object.keys(turnos)) if (x.slice(0, 10) < addDays(today(), -7)) delete turnos[x];
+      tx.update(ref, { turnos });
+      const a = alarmDoc(`events/${id}`, zona(S.fam?.tz), buildSlots("events", e, namesMap()), e.skip || [], cambiosDe({ turnos }, today()));
+      const ar = fdoc("alarms", `events_${id}`);
+      if (a) tx.set(ar, a); else tx.delete(ar);
+      if (accion === "nopuedo") return "Avisado: los demás verán que falta alguien.";
+      if (accion === "voy") return `Apuntado: ${cuandoTxt(f)} ${V[4]} tú. Te llegará el aviso.`;
+      return nuevo ? "Vuelve a faltar alguien: se ha avisado a los demás." : "Listo: queda como siempre.";
+    });
+    toast(msg);
+  } catch (x) {
+    console.error(x);
+    toast(x.code === "unavailable" || x.code === "failed-precondition" ? "Sin conexión: no se ha podido cambiar. Inténtalo de nuevo." : x.message);
+  }
+}
 
 /* ---------- Festivos ---------- */
 const region = () => (S.fam && "region" in S.fam ? S.fam.region : "ES-CB");
@@ -393,11 +487,20 @@ function evRow(e, f = null) {
   const c = CATS[e.cat] || CATS.otro;
   const skipped = f && (e.skip || []).includes(f);
   const skipBtn = f && fe(f) ? `<div style="margin-top:8px">${skipped ? `<b class="sub">No se hace este día</b> <button class="btn ghost sm" data-skip="${esc(e.id)}|${f}">Deshacer</button>` : `<button class="btn ghost sm" data-skip="${esc(e.id)}|${f}">No se hace este día</button>`}</div>` : "";
-  return `<div class="card row${skipped ? " skipped" : ""}" data-edit="event" data-id="${esc(e.id)}" role="button" tabindex="0"><div class="t">${esc(e.time)}</div>
+  const hueco = f && (falta(e, f, "resp") || falta(e, f, "pick"));
+  const rolTxt = (rol) => {
+    if (!(e[rol] || turno(e, f, rol))) return "";
+    const V = ROLES[rol], t = turno(e, f, rol);
+    if (t && !t.a) return `${V[0][0].toUpperCase() + V[0].slice(1)} <b class="faltatxt">falta alguien</b> `;
+    return `${V[0][0].toUpperCase() + V[0].slice(1)} ${pp(quien(e, f, rol))}${t ? '<span class="cambio">solo este día</span> ' : ""}`;
+  };
+  return `<div class="card row${skipped ? " skipped" : ""}${hueco ? " hueco" : ""}" data-edit="event" data-id="${esc(e.id)}" role="button" tabindex="0"><div class="t">${esc(e.time)}</div>
   <div class="grow"><b>${esc(e.title)}</b> <span class="tag" style="--c:${c[1]}">${c[0]}</span>
   <div class="sub">${[e.date ? fdate(e.date) : "", e.end ? "Hasta las " + esc(e.end) : "", e.place ? esc(e.place) : ""].filter(Boolean).join(" · ")}</div>
-  <div class="roles">${(e.who || []).filter(mem).length ? "Para " + (e.who || []).filter(mem).map(pp).join("") : ""}${e.resp ? "Lleva " + pp(e.resp) : ""}${e.pick ? "Recoge " + pp(e.pick) : ""}</div>
-  ${avisa(e) && (e.resp || e.pick || (e.notify || []).length) ? `<div class="sub">Aviso 30 min antes a ${esc([e.resp && nm(e.resp) + " (lleva)", e.pick && nm(e.pick) + " (recoge)", ...(e.notify || []).filter((x) => x !== e.resp && x !== e.pick).map(nm)].filter(Boolean).join(", "))}</div>` : ""}${skipBtn}</div></div>`;
+  <div class="roles">${(e.who || []).filter(mem).length ? "Para " + (e.who || []).filter(mem).map(pp).join("") : ""}${rolTxt("resp")}${rolTxt("pick")}</div>
+  ${(() => { const r = f ? quien(e, f, "resp") : e.resp, p = f ? quien(e, f, "pick") : e.pick;
+    const a = [r && nm(r) + " (lleva)", p && nm(p) + " (recoge)", ...(e.notify || []).filter((x) => x !== e.resp && x !== e.pick).map(nm)].filter(Boolean);
+    return avisa(e) && a.length ? `<div class="sub">Aviso 30 min antes a ${esc(a.join(", "))}</div>` : ""; })()}${skipped ? "" : turnoBtns(e, f)}${skipBtn}</div></div>`;
 }
 function medRow(m, t) {
   const k = logKey(m.id, t), on = !!S.log[k];
@@ -445,6 +548,7 @@ const V = {
       : `<div>Hola, ${esc(me().name)}</div><div class="big">Hoy no te quedan avisos</div><div class="sub">Lo que se apunte con aviso para ti aparecerá aquí.</div>`}
       <div style="margin-top:14px"><button class="btn" data-act="notice">Avisar a la familia ahora</button></div></div>
     ${recent.length ? `<div class="sec"><h2>Mensajes de hoy</h2></div>` + recent.map((x) => `<div class="card notice">${av(x.by)} <b>${esc(nm(x.by))}</b>: ${esc(x.text)} <span class="sub">· ${new Date(ms(x.at)).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })}</span></div>`).join("") : ""}
+    ${faltasProximas().map(({ e, f, rol }) => { const t = turno(e, f, rol); return `<div class="card hueco"><b class="faltah">${esc(faltaTxt(e, rol))}</b><div class="sub">${esc(e.title)} · ${esc(cuandoTxt(f))} a las ${esc(horaRol(e, rol))}${t?.de ? " · " + esc(nm(t.de)) + " no puede" : ""}</div>${turnoBtns(e, f)}</div>`; }).join("")}
     ${festivoBand(today()) ? festivoBand(today()).replace("<b>", "<b>Hoy · ") : ""}
     ${avisoCompraFestivo()}
     ${esDiaCompra(today()) ? `<div class="card row" data-tab="compra" role="button" tabindex="0" style="cursor:pointer"><div class="grow"><b>Hoy toca hacer la compra</b><div class="sub">${((n) => n + (n === 1 ? " producto" : " productos"))(S.shop.filter((x) => !x.done).length)} en la lista · aviso a las ${esc(S.shopPlan.time || "10:00")}</div></div><span class="btn sm">Ver lista</span></div>` : ""}
@@ -466,7 +570,7 @@ const V = {
       return `<div class="day ${i === 0 ? "now" : ""}"><h3>${DN[d]} ${dt.getDate()}${i === 0 ? " · hoy" : i === 1 ? " · mañana" : ""}</h3>${festivoBand(f)}${ev.map((e) => evRow(e, f)).join("") || '<div class="sub">Libre</div>'}</div>`;
     }).join("")}
     <div class="sec"><h2>Más adelante</h2></div>
-    ${dated.map(evRow).join("") || '<div class="empty">Médico, excursiones, cumpleaños… Pulsa + y elige una fecha concreta.</div>'}`;
+    ${dated.map((e) => evRow(e, e.date)).join("") || '<div class="empty">Médico, excursiones, cumpleaños… Pulsa + y elige «Un solo día».</div>'}`;
   },
   tareas() {
     const wk = [...Array(7)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - i); return ymd(d); });
@@ -518,13 +622,13 @@ const inviteText = () => `¡Únete a «${S.fam.name}» en Nido! Ahí tenemos la 
 
 /* ---------- Formularios ---------- */
 const SPEC = {
-  event: ["Actividad", "events", [["title", "text", "Nombre", "Fútbol, recoger del cole, dentista…"], ["cat", "sel", "Tipo", Object.entries(CATS).map(([k, v]) => [k, v[0]])], ["days", "days", "Se repite cada semana", "Deja los días vacíos si es una fecha concreta"], ["date", "date", "O una fecha concreta"], ["time", "time", "Hora de inicio"], ["end", "time", "Hora de fin", "Hace falta si alguien tiene que recogerle"], ["who", "multi", "¿Para quién es?", "Carlos, Lucía…"], ["resp", "member", "Quién lo lleva", "Le llega el aviso antes de la hora de inicio"], ["pick", "member", "Quién lo recoge", "Le llega el aviso antes de la hora de fin. Puede ser otra persona"], ["place", "text", "Lugar"], ["alert", "alert", "Avisar antes", "A quien lleva y a quien recoge"], ["notify", "multi", "Avisar también a (opcional)", "Les llega un aviso al empezar, por si quieren saberlo"]]],
+  event: ["Actividad", "events", [["title", "text", "Nombre", "Fútbol, recoger del cole, dentista…"], ["cat", "sel", "Tipo", Object.entries(CATS).map(([k, v]) => [k, v[0]])], ["when", "when", "¿Cuándo?"], ["time", "time", "Hora de inicio"], ["end", "time", "Hora de fin", "Hace falta si alguien tiene que recogerle"], ["who", "multi", "¿Para quién es?", "Carlos, Lucía…"], ["resp", "member", "Quién lo lleva", "Le llega el aviso antes de la hora de inicio"], ["pick", "member", "Quién lo recoge", "Le llega el aviso antes de la hora de fin. Puede ser otra persona"], ["place", "text", "Lugar"], ["alert", "alert", "Avisar antes", "A quien lleva y a quien recoge"], ["notify", "multi", "Avisar también a (opcional)", "Les llega un aviso al empezar, por si quieren saberlo"]]],
   task: ["Tarea", "tasks", [["title", "text", "Tarea"], ["who", "member", "Responsable"], ["days", "days", "Se repite", "Déjalo vacío si es una sola vez"], ["date", "date", "Fecha, si es una vez"], ["time", "time", "Hora (opcional)", "Si pones hora, avisa al responsable"], ["alert", "alert", "Avisar antes"]]],
   shop: ["Producto", "shop", [["name", "text", "Producto"], ["qty", "text", "Cantidad"], ["cat", "sel", "Sección", SHOPC.map((c) => [c, c])]]],
   med: ["Medicamento", "meds", [["name", "text", "Medicamento"], ["dose", "text", "Dosis", "Tal como indique la receta o el médico"], ["person", "member", "Para quién"], ["times", "text", "Horas", "Separadas por comas, por ejemplo 08:00, 20:00"], ["days", "days", "Qué días"], ["until", "date", "Hasta (opcional)"], ["alert", "alert", "Avisar antes"], ["notify", "multi", "A quién avisar", "Si no marcas a nadie, no avisa."]]],
   note: ["Nota", "notes", [["text", "area", "Nota"], ["pinned", "check", "Fijar arriba (sale en Hoy)"]]],
   contact: ["Contacto", "contacts", [["name", "text", "Nombre"], ["tag", "text", "Qué es", "Pediatra, colegio, entrenador…"], ["phone", "text", "Teléfono"]]],
-  member: ["Miembro", "members", [["name", "text", "Nombre"], ["role", "text", "Rol", "Madre, hijo, abuela, canguro…"], ["color", "color", "Color"]]],
+  member: ["Miembro", "members", [["name", "text", "Nombre"], ["role", "text", "Rol", "Madre, hijo, abuela, canguro…"], ["color", "color", "Color"], ["adulto", "check", "Puede llevar y recoger", "Recibe los «No puedo» de los demás y puede pulsar «Voy yo»"]]],
 };
 function field([k, type, label, a], v) {
   let h;
@@ -534,6 +638,13 @@ function field([k, type, label, a], v) {
   else if (type === "multi") h = `<div class="pills">${S.members.map((m) => `<label><input type="checkbox" name="${k}" value="${esc(m.id)}"${(v || []).includes(m.id) ? " checked" : ""}><span>${esc(m.name)}${m.virtual ? " *" : ""}</span></label>`).join("")}</div>`;
   else if (type === "days") h = `<div class="pills">${ORDER.map((d) => `<label><input type="checkbox" name="${k}" value="${d}"${(v || []).includes(d) ? " checked" : ""}><span>${DS[d]}</span></label>`).join("")}</div>`;
   else if (type === "alert") h = `<select name="${k}">${[[LEAD, "30 minutos antes"], [-1, "No avisar"]].map(([x, y]) => `<option value="${x}"${(+v < 0 ? -1 : LEAD) === x ? " selected" : ""}>${y}</option>`).join("")}</select>`;
+  else if (type === "when") {
+    // v es la actividad entera: con fecha → un solo día; si no → se repite cada semana
+    const dia = !!v.date;
+    h = `<div class="pills"><label><input type="radio" name="whenMode" value="sem"${dia ? "" : " checked"}><span>Se repite cada semana</span></label><label><input type="radio" name="whenMode" value="dia"${dia ? " checked" : ""}><span>Un solo día</span></label></div>
+      <div class="when-sem" style="margin-top:10px"${dia ? " hidden" : ""}><div class="pills">${ORDER.map((d) => `<label><input type="checkbox" name="days" value="${d}"${(v.days || []).includes(d) ? " checked" : ""}><span>${DS[d]}</span></label>`).join("")}</div></div>
+      <div class="when-dia" style="margin-top:10px"${dia ? "" : " hidden"}><input type="date" name="date" value="${esc(v.date || "")}" aria-label="Fecha"><span class="hint">Dentista, excursión, cumpleaños… Sale en Hoy y en Agenda ese día, y avisa.</span></div>`;
+  }
   else if (type === "area") h = `<textarea name="${k}" rows="4" maxlength="1000">${esc(v)}</textarea>`;
   else if (type === "check") h = `<div class="pills"><label><input type="checkbox" name="${k}"${v ? " checked" : ""}><span>Sí</span></label></div>`;
   else if (type === "color") h = `<div class="pills">${COLORS.map((c) => `<label><input type="radio" name="${k}" value="${c}"${c === v ? " checked" : ""}><span style="background:${c};border-color:${c};color:#fff">●</span></label>`).join("")}</div>`;
@@ -545,12 +656,12 @@ function openForm(kind, id) {
   const it = id ? S[coll].find((x) => x.id === id) : null;
   const all = S.members.filter((m) => !m.virtual).map((m) => m.id);
   const def = { event: { cat: "extra", days: [dow()], time: "17:00", alert: LEAD, notify: [], resp: S.uid, pick: "" }, task: { who: S.uid, days: [], alert: LEAD }, shop: { cat: lsGet("nido.shopcat") || SHOPC[0] }, med: { days: ORDER, alert: LEAD, notify: [S.uid], times: "09:00" }, note: {}, contact: {}, member: { color: COLORS[S.members.length % COLORS.length] } }[kind];
-  const v = it || def;
+  const v = kind === "member" ? { ...(it || def), adulto: (it || def).adulto !== false } : it || def;
   cur = { kind, coll, fields, id };
   const canDel = it && (kind !== "member" || (isAdmin() && id !== S.uid) || (it.virtual));
   const extra = kind === "member" && it && isAdmin() && id !== S.uid && !it.virtual ? `<div class="f"><span>Administrador</span><div class="pills"><label><input type="checkbox" name="admin"${it.admin ? " checked" : ""}><span>Puede gestionar el grupo</span></label></div></div>` : "";
   const note = fields.some((f) => f[1] === "multi") && S.members.some((m) => m.virtual) ? '<p class="sub">* Sin móvil: no recibe avisos.</p>' : "";
-  $("#sheet").innerHTML = `<form id="frm"><h2>${it ? "Editar" : "Nuevo"}: ${title.toLowerCase()}</h2>${fields.map((f) => field(f, v[f[0]])).join("")}${extra}${note}
+  $("#sheet").innerHTML = `<form id="frm"><h2>${it ? "Editar" : "Nuevo"}: ${title.toLowerCase()}</h2>${fields.map((f) => field(f, f[1] === "when" ? v : v[f[0]])).join("")}${extra}${note}
   <div class="acts">${canDel ? '<button type="button" class="btn ghost" data-act="del">Borrar</button>' : "<span></span>"}<span style="display:flex;gap:8px"><button type="button" class="btn ghost" data-act="cancel">Cancelar</button><button class="btn">Guardar</button></span></div></form>`;
   $("#ov").classList.add("open");
 }
@@ -654,7 +765,12 @@ function readForm(f) {
     else if (type === "check") o[k] = f.elements[k].checked;
     else if (type === "alert") o[k] = +f.elements[k].value;
     else if (type === "color") o[k] = f.querySelector(`[name=${k}]:checked`)?.value || COLORS[0];
-    else o[k] = f.elements[k].value.trim();
+    else if (type === "when") {
+      const dia = f.querySelector("[name=whenMode]:checked")?.value === "dia";
+      o.date = dia ? f.elements.date.value : "";
+      o.days = dia ? [] : [...f.querySelectorAll("[name=days]:checked")].map((i) => +i.value);
+    }
+    else if (f.elements[k]) o[k] = f.elements[k].value.trim();
   });
   if (f.elements.admin) o.admin = f.elements.admin.checked;
   return o;
@@ -743,6 +859,13 @@ document.addEventListener("click", (e) => {
   if (b.dataset.act) return act(b.dataset.act, b);
   if (b.dataset.new) return openForm(b.dataset.new);
   if (b.dataset.snooze) return doSnooze(+b.dataset.snooze, b);
+  if (b.dataset.nopuedo || b.dataset.voy || b.dataset.deshacer) {
+    e.stopPropagation();
+    const accion = b.dataset.nopuedo ? "nopuedo" : b.dataset.voy ? "voy" : "deshacer";
+    const [id, f, rol] = (b.dataset.nopuedo || b.dataset.voy || b.dataset.deshacer).split("|");
+    b.disabled = true;
+    return cambiarTurno(accion, id, f, rol);
+  }
   if (b.dataset.skip) {
     e.stopPropagation();
     const [id, f] = b.dataset.skip.split("|"); const ev = S.events.find((x) => x.id === id); if (!ev) return;
@@ -816,8 +939,8 @@ document.addEventListener("submit", async (e) => {
     const req = cur.fields[0][0];
     if (!o[req]) { f.elements[req]?.focus(); return toast("Falta rellenar «" + cur.fields[0][2] + "»."); }
     const { kind, coll, id } = cur;
-    if (kind === "event" && !o.date && !o.days.length) return toast("Elige los días o una fecha concreta.");
-    if (kind === "event" && o.date) o.days = [];
+    if (kind === "event" && f.querySelector("[name=whenMode]:checked")?.value === "dia" && !o.date) return toast("Elige la fecha de la cita.");
+    if (kind === "event" && !o.date && !o.days.length) return toast("Elige qué días se repite.");
     if (kind === "event" && o.pick && !o.end) return toast("Pon la hora de fin para avisar a quien recoge.");
     if (kind === "med" && !times({ times: o.times }).length) return toast("Escribe al menos una hora, por ejemplo 09:00.");
     if (kind === "shop") lsSet("nido.shopcat", o.cat);
@@ -839,6 +962,11 @@ document.addEventListener("submit", async (e) => {
   }
 });
 document.addEventListener("change", (e) => {
+  if (e.target.name === "whenMode") {
+    const dia = e.target.value === "dia";
+    $("#frm .when-sem").hidden = dia; $("#frm .when-dia").hidden = !dia;
+    if (dia && !$("#frm [name=date]").value) $("#frm [name=date]").value = today();
+  }
   if (e.target.id === "qcat") lsSet("nido.shopcat", e.target.value);
   if (e.target.classList.contains("spDay") || e.target.id === "spTime") {
     const plan = { days: [...document.querySelectorAll(".spDay:checked")].map((i) => +i.value), time: $("#spTime").value || "10:00" };
