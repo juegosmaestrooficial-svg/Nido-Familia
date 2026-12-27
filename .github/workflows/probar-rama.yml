@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   probar:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # el navegador de pruebas (Playwright) aún no funciona en la versión más nueva
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
