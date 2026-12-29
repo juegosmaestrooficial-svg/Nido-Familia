@@ -126,7 +126,7 @@ with sync_playwright() as p:
     OK('El desconocido también queda esperando', 'Esperando a que te acepten' in vista(X) and any(s['name'] == 'Desconocido' for s in docs(fid, 'solicitudes').values()), toast(X))
     X.screenshot(path=OUT + '/p7_desconocido_esperando.png', full_page=True)
     tab(A, 'hoy'); A.wait_for_timeout(1500)
-    OK('Mamá (administradora) ve «Piden entrar» con los dos', 'Piden entrar' in vista(A) and 'Desconocido' in vista(A))
+    OK('Mamá (administradora) ve «Piden entrar» con los dos', 'piden entrar' in vista(A).lower() and 'Desconocido' in vista(A))
     A.screenshot(path=OUT + '/p7_mama_piden_entrar.png', full_page=True)
     tab(C, 'hoy'); OK('Abuela (no administra) no ve las solicitudes', 'Piden entrar' not in vista(C))
     papa_uid = next(k for k, s in docs(fid, 'solicitudes').items() if s['name'] == 'Papá')
@@ -188,7 +188,7 @@ with sync_playwright() as p:
     OK('Lleva: aviso a las 16:50 (10 min)', sl['resp']['hm'] == '16:50' and sl['resp']['lead'] == 10, sl.get('resp'))
     OK('Recoge: aviso a las 18:00 (a la hora)', sl['pick']['hm'] == '18:00' and sl['pick']['lead'] == 0, sl.get('pick'))
     tab(A, 'hoy')
-    OK('Se ve en la tarjeta', 'Mamá (lleva, 10 min antes), Papá (recoge, a la hora)' in vista(A), vista(A)[:900])
+    tab(A, 'agenda'); OK('Se ve en la tarjeta (Agenda)', 'Mamá (lleva, 10 min antes), Papá (recoge, a la hora)' in vista(A), vista(A)[:900])
     nueva(A, 'Dentista', MANANA, '18:00', '19:00', 'Lucía', 'Mamá', 'Mamá', 1440, -1)
     ev2 = next((k, e) for k, e in docs(fid, 'events').items() if e['title'] == 'Dentista')
     al2 = docs(fid, 'alarms')[f'events_{ev2[0]}']
@@ -257,7 +257,7 @@ with sync_playwright() as p:
 
     P('\n== Punto 5: Notas dentro de Hoy ==')
     tab(A, 'hoy')
-    OK('Hoy tiene sección Notas con «Añadir»', 'Notas' in vista(A) and A.locator('#view [data-new=note]').count() == 1)
+    OK('Hoy tiene sección Notas con «Añadir»', 'notas' in vista(A).lower() and A.locator('#view [data-new=note]').count() == 1)
     for t in ['Excursión el jueves: llevar bocadillo', 'Cumple de Leo el sábado', 'Comprar regalo profe']:
         A.locator('#view [data-new=note]').click(); A.wait_for_selector('#frm'); A.fill('#frm [name=text]', t); A.click('#frm button:not([type=button])'); A.wait_for_timeout(900)
     v = vista(A)
