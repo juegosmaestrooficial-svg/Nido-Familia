@@ -234,9 +234,10 @@ function faltasProximas() {
   return out;
 }
 /** Botones de una actividad un día concreto. */
-function turnoBtns(e, f) {
+function turnoBtns(e, f, cambiar) {
   if (!f || f < today()) return "";
   const out = [];
+  if (cambiar && (e.resp || e.pick) && !e.date) out.push(`<button class="btn ghost sm" data-undia="${esc(e.id)}" data-f="${f}">Cambiar este día</button>`);
   for (const rol of ["resp", "pick"]) {
     if (rol === "pick" && !e.pick && !turno(e, f, "pick")) continue;
     const t = turno(e, f, rol), q = quien(e, f, rol), V = ROLES[rol];
@@ -578,6 +579,83 @@ function addDraftPerson() {
   n.value = ""; r.value = ""; drawPeople(); n.focus();
 }
 
+/** Próximo día (desde hoy) en que hay esta actividad. */
+function proximaVez(e, desde = today()) {
+  if (e.date) return e.date >= desde ? e.date : null;
+  for (let i = 0; i < 60; i++) { const f = addDays(desde, i); if (ocurre(e, f)) return f; }
+  return null;
+}
+const fechaMesC = (f) => fechaMes(f);
+/** Cambios de un día ya apuntados (de hoy en adelante), con botón para quitarlos. */
+function cambiosLista(e, botones = true) {
+  const ks = Object.entries(e.turnos || {}).filter(([k]) => k.slice(0, 10) >= today()).sort();
+  if (!ks.length) return "";
+  return `<div class="cambios"><span class="sub">Cambios ya apuntados:</span>${ks.map(([k, t]) => {
+    const f = k.slice(0, 10), rol = k.slice(11), V = ROLES[rol];
+    return `<div class="cambiofila"><span>${esc(fechaMesC(f))}: ${V[0]} <b>${t.a ? esc(nm(t.a)) : "falta alguien"}</b>${t.de ? ` (en vez de ${esc(nm(t.de))})` : ""}</span>${botones ? `<button type="button" class="btn ghost sm" data-quitadia="${esc(e.id)}|${f}|${rol}">Quitar</button>` : ""}</div>`;
+  }).join("")}</div>`;
+}
+function openCambioDia(id, f) {
+  const e = S.events.find((x) => x.id === id); if (!e) return;
+  if (!f || !ocurre(e, f) || f < today()) f = proximaVez(e);
+  if (!f) return toast("Esta actividad ya no tiene más días.");
+  cur = { kind: "undia", id };
+  const sel = (rol) => `<select name="${rol}">${rol === "pick" ? "" : ""}${S.members.map((m) => `<option value="${esc(m.id)}"${m.id === quien(e, f, rol) ? " selected" : ""}>${esc(m.name)}${m.id === e[rol] ? " (como siempre)" : ""}</option>`).join("")}</select>`;
+  $("#sheet").innerHTML = `<form id="fDia"><div class="shbar"><button type="button" class="shx" data-act="cancel" aria-label="Cerrar">✕</button><h2>Cambiar un solo día</h2><button class="btn sm">Guardar</button></div>
+    <p class="sub"><b>${esc(e.title)}</b>${paraQuien(e) ? " · " + esc(paraQuien(e)) : ""}. Solo cambia el día que elijas: las demás semanas siguen igual.</p>
+    <div class="f"><span>¿Qué día?</span><input type="date" name="dia" min="${today()}" value="${f}"><span class="hint">${e.date ? "Es una cita de un solo día." : "Tiene que ser un día que haya " + esc(e.title) + ": " + esc((e.days || []).slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => DN[d]).join(", ")) + "."}</span></div>
+    ${e.resp ? `<div class="f"><span>Quién lo lleva ese día</span>${sel("resp")}</div>` : ""}
+    ${e.pick ? `<div class="f"><span>Quién lo recoge ese día</span>${sel("pick")}</div>` : ""}
+    <p class="sub">A quien cambia le llega un mensaje, y el aviso de ese día pasa a la persona nueva.</p>
+    ${cambiosLista(e)}
+    <div class="acts"><button type="button" class="btn ghost" data-act="cancel">Cancelar</button><button class="btn">Guardar cambio</button></div></form>`;
+  $("#sheet").scrollTop = 0;
+  $("#ov").classList.add("open");
+}
+/** Reescribe el documento de avisos de una actividad tras cambiar sus turnos (dentro de una transacción). */
+function avisosTurnosTx(tx, id, e, turnos) {
+  const a = alarmDoc(`events/${id}`, zona(S.fam?.tz), buildSlots("events", e, namesMap()), e.skip || [], cambiosDe({ turnos }, today()));
+  const ar = fdoc("alarms", `events_${id}`);
+  if (a) tx.set(ar, a); else tx.delete(ar);
+}
+/** Guarda (o quita, con nuevos = null) el cambio de un día. */
+async function guardarDia(id, f, nuevos, rolQuitar) {
+  const ref = fdoc("events", id);
+  try {
+    const msg = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) throw new Error("Esta actividad ya no existe.");
+      const e = { id, ...snap.data() };
+      if (!ocurre(e, f)) throw new Error(`Ese día no hay ${e.title}. Elige uno de sus días.`);
+      const turnos = { ...(e.turnos || {}) }, frases = [], avisar = new Set();
+      const kids = paraQuien(e) ? ` a ${paraQuien(e)}` : "";
+      for (const rol of ["resp", "pick"]) {
+        const k = tkey(f, rol), base = e[rol] || null, antes_ = quien(e, f, rol);
+        let val;
+        if (rolQuitar) { if (rol !== rolQuitar || !turnos[k]) continue; val = base; }
+        else { if (!(rol in nuevos)) continue; val = nuevos[rol] || null; }
+        if (val === antes_ && !(rolQuitar && turnos[k])) continue;
+        if (val === base) delete turnos[k]; else turnos[k] = { de: base, a: val, por: S.uid, at: Date.now() };
+        frases.push(`${ROLES[rol][0]} ${val ? nm(val) : "nadie"}${base && base !== val ? ` (en vez de ${nm(base)})` : ""}`);
+        [base, antes_, val].forEach((x) => x && avisar.add(x));
+      }
+      if (!frases.length) return "No hay nada que cambiar: ese día ya está así.";
+      for (const x of Object.keys(turnos)) if (x.slice(0, 10) < addDays(today(), -7)) delete turnos[x];
+      tx.update(ref, { turnos });
+      avisosTurnosTx(tx, id, e, turnos);
+      const to = [...avisar].filter((x) => x !== S.uid && mem(x) && !mem(x).virtual);
+      const texto = `Cambio solo para ${cuandoTxt(f)} (${e.title}${kids}): ${frases.join(" y ")}. Las demás semanas, como siempre.`;
+      if (to.length) tx.set(doc(fcol("notices")), { text: texto, to, by: S.uid, at: serverTimestamp(), enviado: false });
+      return rolQuitar ? `Quitado: ${cuandoTxt(f)} vuelve a ser como siempre.` : `Apuntado para ${cuandoTxt(f)}: ${frases.join(" y ")}.`;
+    });
+    toast(msg, 6000);
+    return true;
+  } catch (x) {
+    console.error(x);
+    toast(x.code === "unavailable" || x.code === "failed-precondition" ? "Sin conexión: no se ha podido cambiar. Inténtalo de nuevo." : x.message);
+    return false;
+  }
+}
 function evRow(e, f = null) {
   const c = CATS[e.cat] || CATS.otro;
   const skipped = f && (e.skip || []).includes(f);
@@ -593,7 +671,7 @@ function evRow(e, f = null) {
   <div class="grow"><b>${esc(e.title)}</b> <span class="tag" style="--c:${c[1]}">${c[0]}</span>
   <div class="sub">${[e.date ? fdate(e.date) : "", e.end ? "Hasta las " + esc(e.end) : "", e.place ? esc(e.place) : ""].filter(Boolean).join(" · ")}</div>
   <div class="roles">${(e.who || []).filter(mem).length ? "Para " + (e.who || []).filter(mem).map(pp).join("") : ""}${rolTxt("resp")}${rolTxt("pick")}</div>
-  ${avisa(e) && avisosTxt(e, f) ? `<div class="sub">Aviso a ${esc(avisosTxt(e, f))}</div>` : ""}${skipped ? "" : turnoBtns(e, f)}${skipBtn}</div></div>`;
+  ${avisa(e) && avisosTxt(e, f) ? `<div class="sub">Aviso a ${esc(avisosTxt(e, f))}</div>` : ""}${skipped ? "" : turnoBtns(e, f, true)}${skipBtn}</div></div>`;
 }
 /** «La dio Mamá a las 09:05» (y quién lo corrigió, si alguien lo cambió). */
 const horaDe = (x) => (ms(x) ? new Date(ms(x)).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }) : "");
@@ -763,8 +841,13 @@ function openForm(kind, id) {
   const canDel = it && (kind !== "member" || (isAdmin() && id !== S.uid) || (it.virtual));
   const extra = kind === "member" && it && isAdmin() && id !== S.uid && !it.virtual ? `<div class="f"><span>Administrador</span><div class="pills"><label><input type="checkbox" name="admin"${it.admin ? " checked" : ""}><span>Puede gestionar el grupo</span></label></div></div>` : "";
   const note = fields.some((f) => f[1] === "multi") && S.members.some((m) => m.virtual) ? '<p class="sub">* Sin móvil: no recibe avisos.</p>' : "";
-  $("#sheet").innerHTML = `<form id="frm"><h2>${it ? "Editar" : "Nuevo"}: ${title.toLowerCase()}</h2>${fields.map((f) => field(f, f[1] === "when" ? v : v[f[0]])).join("")}${extra}${note}
+  // Cambiar quién lleva o recoge un solo día (sin tocar las demás semanas)
+  const unDia = kind === "event" && it && !it.date && (it.resp || it.pick) ? `<div class="card undia"><b>¿Solo un día cambia quién lleva o recoge?</b><div class="sub">Por ejemplo: este miércoles recoge Mamá. Las demás semanas siguen igual.</div>
+    <button type="button" class="btn sm" data-undia="${esc(it.id)}" style="margin-top:8px">Cambiar un día</button>${cambiosLista(it, false)}</div>` : "";
+  $("#sheet").innerHTML = `<form id="frm"><div class="shbar"><button type="button" class="shx" data-act="cancel" aria-label="Cerrar sin guardar">✕</button><h2>${it ? "Editar" : "Nuevo"}: ${title.toLowerCase()}</h2><button class="btn sm">Guardar</button></div>
+  ${unDia}${fields.map((f) => field(f, f[1] === "when" ? v : v[f[0]])).join("")}${extra}${note}
   <div class="acts">${canDel ? '<button type="button" class="btn ghost" data-act="del">Borrar</button>' : "<span></span>"}<span style="display:flex;gap:8px"><button type="button" class="btn ghost" data-act="cancel">Cancelar</button><button class="btn">Guardar</button></span></div></form>`;
+  $("#sheet").scrollTop = 0;
   $("#ov").classList.add("open");
 }
 function openSheet(kind) {
@@ -1022,6 +1105,12 @@ document.addEventListener("click", (e) => {
     return cambiarTurno(accion, id, f, rol);
   }
   if (b.dataset.esperaNo) return cancelarEspera(b.dataset.esperaNo);
+  if (b.dataset.undia) return openCambioDia(b.dataset.undia, b.dataset.f);
+  if (b.dataset.quitadia) {
+    if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "¿Quitar? Pulsa otra vez"; return; }
+    const [id, f, rol] = b.dataset.quitadia.split("|");
+    return guardarDia(id, f, null, rol).then((ok) => ok && openCambioDia(id, f));
+  }
   if (b.dataset.enlace) {
     const x = mem(b.dataset.enlace); if (!x) return;
     const bt = writeBatch(db), campos = invitarOps(bt, S.fid, x.id, x);
@@ -1108,6 +1197,15 @@ document.addEventListener("submit", async (e) => {
     await run(addDoc(fcol("festivos"), { name, tipo: f.elements.tipo.value, date, ...(hasta ? { hasta } : {}), by: S.uid }), "Añadido.");
     return setTimeout(openFestivos, 300);
   }
+  if (f.id === "fDia") {
+    const { id } = cur, el = f.elements, dia = el.dia.value, nuevos = {};
+    if (!dia) return toast("Elige el día.");
+    if (dia < today()) return toast("Elige hoy o un día que aún no haya pasado.");
+    if (el.resp) nuevos.resp = el.resp.value;
+    if (el.pick) nuevos.pick = el.pick.value;
+    if (await guardarDia(id, dia, nuevos)) closeForm();
+    return;
+  }
   if (f.id === "fToma") {
     const { m, t } = cur, hora = f.elements.hora.value, dio = f.elements.dio.value;
     if (!/^\d{2}:\d{2}$/.test(hora)) return toast("Pon la hora a la que se dio.");
@@ -1152,6 +1250,11 @@ document.addEventListener("submit", async (e) => {
   }
 });
 document.addEventListener("change", (e) => {
+  if (e.target.name === "dia" && e.target.form?.id === "fDia") {
+    const ev = S.events.find((x) => x.id === cur?.id);
+    if (ev && !ocurre(ev, e.target.value)) { toast(`Ese día no hay ${ev.title}.`); return openCambioDia(cur.id); }
+    return openCambioDia(cur.id, e.target.value);
+  }
   if (e.target.name === "whenMode") {
     const dia = e.target.value === "dia";
     $("#frm .when-sem").hidden = dia; $("#frm .when-dia").hidden = !dia;
