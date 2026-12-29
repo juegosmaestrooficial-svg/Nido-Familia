@@ -271,13 +271,17 @@ with sync_playwright() as p:
 
     P('\n== Repaso de los puntos 1 y 2 con el aviso nuevo ==')
     tab(B, 'hoy'); B.wait_for_timeout(500)
-    B.locator(f'[data-nopuedo="{ev[0]}|{HOY}|pick"]').first.click(); B.wait_for_timeout(2000)
+    # En Hoy, Papá toca la actividad y pulsa «No puedo recoger» en la ficha
+    B.locator(f'.it[data-edit=event][data-id="{ev[0]}"]').click(); B.wait_for_selector('#frm')
+    B.locator(f'#sheet [data-nopuedo="{ev[0]}|{HOY}|pick"]').click(); B.wait_for_timeout(2000)
+    OK('Al pulsarlo se cierra la ficha', B.locator('#ov.open').count() == 0)
     tab(C, 'hoy'); C.wait_for_timeout(800)
     OK('Falta quien recoja a Lucía (Abuela lo ve)', 'Falta quien recoja a Lucía' in vista(C))
     C.locator(f'.card.hueco [data-voy="{ev[0]}|{HOY}|pick"]').first.click(); C.wait_for_timeout(2000)
     al = docs(fid, 'alarms')[f'events_{ev[0]}']
     OK('El aviso de hoy pasa a Abuela', al.get('cambios', {}).get(f'{HOY}|pick') == next(k for k, m in docs(fid, 'members').items() if m['name'] == 'Abuela'), al.get('cambios'))
-    OK('La tarjeta dice «Abuela (recoge, a la hora)»', 'Abuela (recoge, a la hora)' in vista(C), vista(C)[:900])
+    OK('Hoy dice «recoge tú (solo hoy)»', 'recoge tú (solo hoy)' in vista(C), vista(C)[:900])
+    tab(C, 'agenda'); OK('La agenda dice «Abuela (recoge, a la hora)»', 'Abuela (recoge, a la hora)' in vista(C), vista(C)[:900])
 
     B.close()
     P('\nErrores de página:', errores)

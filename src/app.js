@@ -854,10 +854,13 @@ const enTxt = (d) => (d <= 0 ? "ahora" : d < 60 ? `en ${d} min` : `en ${Math.flo
 const hechaPor = (t) => (t.days?.length ? t.done?.[today()] : Object.values(t.done || {})[0]);
 function miProximo() {
   const f = today(), n = nowMin(), uid = S.uid, c = [];
+  const noPuedo = (e, rol) => { const t = turno(e, f, rol), V = ROLES[rol]; return t && t.de !== uid
+    ? `<button class="btn" data-deshacer="${esc(e.id)}|${f}|${rol}">Ya no puedo ${V[1]}</button>`
+    : `<button class="btn" data-nopuedo="${esc(e.id)}|${f}|${rol}">No puedo ${V[1]}</button>`; };
   S.events.filter((e) => ocurre(e, f)).forEach((e) => {
     const para = paraQuien(e);
-    if (quien(e, f, "resp") === uid && toMin(e.time) >= n) c.push({ at: toMin(e.time), tit: para ? `Llevar a ${para} · ${e.title}` : `${e.title} · llevas tú`, btn: `<button class="btn" data-edit="event" data-id="${esc(e.id)}">Ver</button>` });
-    if (e.end && quien(e, f, "pick") === uid && toMin(e.end) >= n) c.push({ at: toMin(e.end), tit: para ? `Recoger a ${para} · ${e.title}` : `${e.title} · recoges tú`, btn: `<button class="btn" data-edit="event" data-id="${esc(e.id)}">Ver</button>` });
+    if (quien(e, f, "resp") === uid && toMin(e.time) >= n) c.push({ at: toMin(e.time), tit: para ? `Llevar a ${para} · ${e.title}` : `${e.title} · llevas tú`, btn: noPuedo(e, "resp") });
+    if (e.end && quien(e, f, "pick") === uid && toMin(e.end) >= n) c.push({ at: toMin(e.end), tit: para ? `Recoger a ${para} · ${e.title}` : `${e.title} · recoges tú`, btn: noPuedo(e, "pick") });
     if ((e.who || []).includes(uid) && quien(e, f, "resp") !== uid && toMin(e.time) >= n) c.push({ at: toMin(e.time), tit: e.title, btn: `<button class="btn" data-edit="event" data-id="${esc(e.id)}">Ver</button>` });
   });
   S.meds.filter((m) => medOn(m) && ((m.notify || []).includes(uid) || m.person === uid)).forEach((m) => times(m).forEach((t) => {
@@ -1050,8 +1053,10 @@ function openForm(kind, id) {
   // Cambiar quién lleva o recoge un solo día (sin tocar las demás semanas)
   const unDia = kind === "event" && it && !it.date && (it.resp || it.pick) ? `<div class="card undia"><b>¿Solo un día cambia quién lleva o recoge?</b><div class="sub">Por ejemplo: este miércoles recoge Mamá. Las demás semanas siguen igual.</div>
     <button type="button" class="btn sm" data-undia="${esc(it.id)}" style="margin-top:8px">Cambiar un día</button>${cambiosLista(it, false)}</div>` : "";
+  const hoyBtns = kind === "event" && it && ocurre(it, today()) ? turnoBtns(it, today()) : "";
+  const hoyCard = hoyBtns ? `<div class="card undia"><b>Hoy</b><div class="sub">${esc(paraQuien(it) || it.title)} · ${esc(it.time)}${it.end ? "–" + esc(it.end) : ""}</div>${hoyBtns}</div>` : "";
   $("#sheet").innerHTML = `<form id="frm"><div class="shbar"><button type="button" class="shx" data-act="cancel" aria-label="Cerrar sin guardar">✕</button><h2>${it ? "Editar" : "Nuevo"}: ${title.toLowerCase()}</h2><button class="btn sm">Guardar</button></div>
-  ${unDia}${fields.map((f) => field(f, f[1] === "when" ? v : v[f[0]])).join("")}${extra}${note}${fotosHtml(coll, it?.id)}${kind === "event" && it ? calHtml(it) : ""}
+  ${hoyCard}${unDia}${fields.map((f) => field(f, f[1] === "when" ? v : v[f[0]])).join("")}${extra}${note}${fotosHtml(coll, it?.id)}${kind === "event" && it ? calHtml(it) : ""}
   <div class="acts">${canDel ? '<button type="button" class="btn ghost" data-act="del">Borrar</button>' : "<span></span>"}<span style="display:flex;gap:8px"><button type="button" class="btn ghost" data-act="cancel">Cancelar</button><button class="btn">Guardar</button></span></div></form>`;
   $("#sheet").scrollTop = 0;
   $("#ov").classList.add("open");
@@ -1323,7 +1328,8 @@ document.addEventListener("click", (e) => {
     const accion = b.dataset.nopuedo ? "nopuedo" : b.dataset.voy ? "voy" : "deshacer";
     const [id, f, rol] = (b.dataset.nopuedo || b.dataset.voy || b.dataset.deshacer).split("|");
     b.disabled = true;
-    return cambiarTurno(accion, id, f, rol);
+    const enFicha = !!b.closest("#sheet");
+    return cambiarTurno(accion, id, f, rol).then(() => { if (enFicha && cur) closeForm(); });
   }
   if (b.dataset.esperaNo) return cancelarEspera(b.dataset.esperaNo);
   if (b.dataset.undia) return openCambioDia(b.dataset.undia, b.dataset.f);
