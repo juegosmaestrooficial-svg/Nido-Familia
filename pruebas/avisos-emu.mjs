@@ -35,11 +35,11 @@ alarma('a8', { kind: 'tasks', title: 'T8 antiguo', body: '', notify: ['car'], da
 // 9) Alguien pide entrar con el código general → aviso a la administradora (Ana)
 b.set(db.doc(`families/${F}/solicitudes/zoe`), { name: 'Zoe', color: '#000', joinCode: 'X', at: FieldValue.serverTimestamp(), avisado: false });
 // 10) Resumen del día (Plus): Bea lo pidió para esta hora y hoy lleva a Leo a natación; Carlos no lo pidió
-const res = en(-2);
-b.set(db.doc(`families/${F}/members/bea`), { name: 'Bea', admin: false, virtual: false, resumen: res.hm, resumenKey: `${TZ}|${res.hm}` });
+const resu = en(-2);
+b.set(db.doc(`families/${F}/members/bea`), { name: 'Bea', admin: false, virtual: false, resumen: resu.hm, resumenKey: `${TZ}|${resu.hm}` });
 b.set(db.doc(`families/${F}/members/leo`), { name: 'Leo', admin: false, virtual: true });
-b.set(db.doc(`families/${F}/events/nata`), { title: 'Natación', days: [res.dow], time: '17:30', end: '18:30', who: ['leo'], resp: 'bea', by: 'ana' });
-b.set(db.doc(`families/${F}/tasks/t1`), { title: 'Poner la lavadora', who: 'bea', days: [res.dow], time: '20:00', done: {}, by: 'ana' });
+b.set(db.doc(`families/${F}/events/nata`), { title: 'Natación', days: [resu.dow], time: '17:30', end: '18:30', who: ['leo'], resp: 'bea', by: 'ana' });
+b.set(db.doc(`families/${F}/tasks/t1`), { title: 'Poner la lavadora', who: 'bea', days: [resu.dow], time: '20:00', done: {}, by: 'ana' });
 await b.commit();
 
 const salida = execFileSync('node', ['scripts/avisos.mjs', '--prueba'], { env: { ...process.env, FIREBASE_PROJECT: 'demo-nido' }, encoding: 'utf8' });
