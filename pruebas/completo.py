@@ -242,7 +242,9 @@ with sync_playwright() as p:
     A.fill('#frm [name=times]', '10:00'); A.click('#frm button:not([type=button])'); A.wait_for_timeout(1500)
     med2 = next(k for k, m in docs(fid, 'meds').items() if m['name'] == 'Apiretal')
     tab(A, 'hoy'); tab(B, 'hoy'); A.wait_for_timeout(800)
-    ha = A.locator(f'[data-take="{med2}|10:00"]').first.element_handle(); hb = B.locator(f'[data-take="{med2}|10:00"]').first.element_handle()
+    for pg in (A, B): pg.evaluate(f'document.querySelector(\'.it[data-take="{med2}|10:00"]\').scrollIntoView({{block:"center"}})')
+    A.wait_for_timeout(300)
+    ha = A.locator(f'.it[data-take="{med2}|10:00"]').element_handle(); hb = B.locator(f'.it[data-take="{med2}|10:00"]').element_handle()
     ha.click(no_wait_after=True); hb.click(no_wait_after=True); A.wait_for_timeout(3000)
     avisada = [n for pg, n in [(A, 'Mamá'), (B, 'Papá')] if 'ya estaba dada' in (hoja(pg) if pg.locator('#ov.open').count() else '')]
     OK('A la vez: una la apunta y a la otra le avisa de que ya estaba dada', len(avisada) == 1 and len([k for k in docs(fid, 'log') if k.startswith(med2)]) == 1, (avisada, toast(A), toast(B)))
