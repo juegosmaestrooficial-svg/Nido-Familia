@@ -1163,6 +1163,20 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.target.id === "pName" || e.target.id === "pRole")) { e.preventDefault(); addDraftPerson(); }
 });
 $("#ov").addEventListener("click", (e) => { if (e.target.id === "ov") closeForm(); });
+// iPhone: que la ficha no «rebote» al llegar arriba o abajo del todo (se veía un hueco negro sobre la ✕).
+// Los iPhone nuevos ya lo hacen con el estilo (overscroll-behavior); esto es para los que no lo entienden.
+{
+  let y0 = 0;
+  const sh = $("#sheet");
+  sh.addEventListener("touchstart", (e) => { y0 = e.touches[0].clientY; }, { passive: true });
+  sh.addEventListener("touchmove", (e) => {
+    if (e.target.closest("select, textarea")) return;
+    const dy = e.touches[0].clientY - y0, arriba = sh.scrollTop <= 0, abajo = sh.scrollTop + sh.clientHeight >= sh.scrollHeight - 1;
+    if ((arriba && dy > 0) || (abajo && dy < 0) || sh.scrollHeight <= sh.clientHeight) e.preventDefault();
+  }, { passive: false });
+  // Fuera de la ficha (el fondo oscuro) tampoco se mueve la página de detrás
+  $("#ov").addEventListener("touchmove", (e) => { if (!e.target.closest("#sheet")) e.preventDefault(); }, { passive: false });
+}
 
 document.addEventListener("submit", async (e) => {
   e.preventDefault();

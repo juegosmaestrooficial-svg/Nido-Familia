@@ -78,8 +78,9 @@ code.code{font-family:Inter,system-ui,sans-serif;font-size:30px;letter-spacing:4
 
 /* Hojas (formularios) */
 .ov{position:fixed;inset:0;background:rgba(10,12,18,.55);z-index:20;display:none;align-items:flex-end;justify-content:center}
-.ov.open{display:flex}
-.sheet{background:var(--bg);width:min(620px,100%);max-height:92vh;max-height:92dvh;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border-radius:10px 16px 0 0;padding:20px 18px calc(28px + env(safe-area-inset-bottom));animation:up .22s ease-out}
+.ov.open{display:flex;overscroll-behavior:none;touch-action:none}
+.ov.open .sheet{touch-action:pan-y}
+.sheet{background:var(--bg);width:min(620px,100%);max-height:92vh;max-height:92dvh;overflow:auto;overscroll-behavior:none;-webkit-overflow-scrolling:touch;border-radius:10px 16px 0 0;padding:20px 18px calc(28px + env(safe-area-inset-bottom));animation:up .22s ease-out}
 /* Barra de arriba de las fichas: cerrar y guardar siempre a mano, sin tener que bajar */
 .shbar{position:sticky;top:-20px;z-index:2;display:flex;align-items:center;gap:10px;background:var(--bg);margin:-20px -18px 8px;padding:14px 18px 10px;border-bottom:1px solid var(--line)}
 .shbar h2{flex:1;margin:0!important;font-size:20px!important}
