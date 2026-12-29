@@ -47,6 +47,7 @@ export function onSnapshot(ref, a, b) {
 function resolve(v, prev) {
   if (v && typeof v === 'object') {
     if (v.__st) return { __ts: Date.now() };
+    if (v.__inc != null) return (typeof prev === 'number' ? prev : 0) + v.__inc;
     if (v.__au) return [...new Set([...(Array.isArray(prev) ? prev : []), ...v.__au])];
     if (v.__ar) return (Array.isArray(prev) ? prev : []).filter((x) => !v.__ar.includes(x));
     if (Array.isArray(v)) return v.map((x) => resolve(x));
@@ -80,7 +81,7 @@ export async function runTransaction(_db, fn) {
   const tx = { get: async (r) => snapDoc(r.path), set: (r, d, o = {}) => { w.push({ op: 'set', path: r.path, data: d, merge: !!o.merge }); return tx; }, update: (r, d) => { w.push({ op: 'update', path: r.path, data: d }); return tx; }, delete: (r) => { w.push({ op: 'delete', path: r.path }); return tx; } };
   const out = await fn(tx); await commit(w); return out;
 }
-export const serverTimestamp = () => ({ __st: true }); export const arrayUnion = (...v) => ({ __au: v }); export const arrayRemove = (...v) => ({ __ar: v }); export const deleteField = () => ({ __del: true });
+export const serverTimestamp = () => ({ __st: true }); export const increment = (n) => ({ __inc: n }); export const arrayUnion = (...v) => ({ __au: v }); export const arrayRemove = (...v) => ({ __ar: v }); export const deleteField = () => ({ __del: true });
 export const Timestamp = { now: () => TS({ __ts: Date.now() }), fromMillis: (m) => TS({ __ts: m }) };
 /** Borra la demo y vuelve a los datos de ejemplo. */
 export function reiniciarDemo() { localStorage.removeItem(CLAVE); }

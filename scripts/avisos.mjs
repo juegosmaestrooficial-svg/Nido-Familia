@@ -8,7 +8,8 @@
 import { initializeApp, applicationDefault } from 'firebase-admin/app';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import webpush from 'web-push';
-import { TZS, localParts, REPEAT_MIN, MAX_REPEATS, destinatarios, ADELANTO, LEAD, addDays } from '../src/alarmas.js';
+import { TZS, localParts, REPEAT_MIN, MAX_REPEATS, destinatarios, ADELANTO, LEAD, addDays, resumenDia, textoResumen } from '../src/alarmas.js';
+import { estadoPlus } from '../src/plus.js';
 
 const PROJECT = process.env.FIREBASE_PROJECT || 'nido-familia-app';
 const SOLO_CLAVES = process.argv.includes('--claves');
@@ -162,6 +163,32 @@ for (const p of pide.docs) {
   if (!PRUEBA) await p.ref.update({ avisado: true });
 }
 
+// 4c) Resumen del día (Nido Plus): a quien lo ha pedido, a la hora que eligió
+const DN = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const horasRes = new Map(); // "tz|HH:MM" → fecha local
+for (const tz of TZS) for (const m of minutos) { const lp = localParts(m, tz); horasRes.set(`${tz}|${lp.hm}`, lp); }
+let resumenes = 0;
+const kr = [...horasRes.keys()];
+for (let i = 0; i < kr.length; i += 30) {
+  const q = await db.collectionGroup('members').where('resumenKey', 'in', kr.slice(i, i + 30)).get()
+    .catch((e) => { console.warn('Resumen: aún no disponible', e.message); return { docs: [] }; });
+  for (const m of q.docs) {
+    const fid = m.ref.parent.parent.id, lp = horasRes.get(m.get('resumenKey'));
+    try {
+      const fam = await db.doc(`families/${fid}`).get();
+      if (!fam.exists || !estadoPlus(fam.data()).activo) continue;
+      if (!PRUEBA) { try { await db.doc(`enviados/resumen_${fid}_${m.id}_${lp.date}`).create({ fecha: FieldValue.serverTimestamp() }); } catch (e) { continue; } }
+      const leer = async (c) => (await db.collection(`families/${fid}/${c}`).get()).docs.map((x) => ({ id: x.id, ...x.data() }));
+      const [events, tasks, meds, miembros] = await Promise.all(['events', 'tasks', 'meds', 'members'].map(leer));
+      const nombres = Object.fromEntries(miembros.map((x) => [x.id, x.name]));
+      const texto = textoResumen(resumenDia({ events, tasks, meds }, m.id, lp.date, nombres));
+      if (!texto) continue; // hoy no tiene nada: no se molesta
+      const n = await aMiembros(fid, [m.id], `Tu día · ${DN[lp.dow]} ${+lp.date.slice(8)}`, texto, `resumen-${lp.date}`);
+      enviados += n; resumenes += n || (PRUEBA ? 1 : 0);
+    } catch (e) { console.error('Fallo en resumen', m.ref.path, e.message); }
+  }
+}
+
 // 5) Limpieza y hora de esta ronda
 if (!PRUEBA) {
   const viejas = await db.collection('entregas').where('expira', '<', Timestamp.now()).limit(300).get();
@@ -169,4 +196,4 @@ if (!PRUEBA) {
   const b = db.batch(); [...viejas.docs, ...viejos.docs].forEach((x) => b.delete(x.ref)); if (viejas.size || viejos.size) await b.commit();
   await reloj.set({ ultima: Timestamp.fromDate(ahora) });
 }
-console.log(`Avisos: ${minutos.length} min revisados, ${vistos.size} con aviso, ${repetir.size} repetidos, ${msgs.size} mensajes, ${pide.size} solicitudes, ${enviados} notificaciones entregadas`);
+console.log(`Avisos: ${minutos.length} min revisados, ${vistos.size} con aviso, ${repetir.size} repetidos, ${msgs.size} mensajes, ${pide.size} solicitudes, ${resumenes} resúmenes, ${enviados} notificaciones entregadas`);

@@ -16,6 +16,12 @@ if FAKE > _ahora: FAKE -= datetime.timedelta(days=1)
 HOY, MANANA = FAKE.strftime('%Y-%m-%d'), (FAKE + datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 FAKE_MS = int(FAKE.timestamp() * 1000)
 fallos, errores, consola = [], [], []
+def png(w=640, h=480):
+    # Imagen PNG de prueba (sin librerías): degradado de colores
+    import zlib, struct
+    raw = b''.join(b'\x00' + b''.join(bytes([x * 255 // w, y * 255 // h, 150]) for x in range(w)) for y in range(h))
+    ch = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+    return b'\x89PNG\r\n\x1a\n' + ch(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + ch(b'IDAT', zlib.compress(raw)) + ch(b'IEND', b'')
 def P(*a): print(*a, flush=True)
 def OK(nombre, cond, extra=''):
     P(('  ✔ ' if cond else '  ✘ ') + nombre + (f'  [{extra}]' if extra and not cond else ''))
@@ -192,6 +198,16 @@ with sync_playwright() as p:
     A.wait_for_timeout(1200); tab(A, 'agenda'); A.locator('[data-edit=event][data-id=antigua1]').first.click(); A.wait_for_selector('#frm')
     OK('Una actividad antigua sale con 30 min al editarla', A.locator('#frm [name=avisoR]').input_value() == '30' and A.locator('#frm [name=avisoP]').input_value() == '30')
     cerrar(A)
+
+    P('\n== Nido Plus: fotos con el Firebase de verdad ==')
+    tab(A, 'agenda'); A.locator(f'[data-edit=event][data-id="{ev[0]}"]').first.click(); A.wait_for_selector('#fotoIn', state='attached', timeout=15000)
+    A.set_input_files('#fotoIn', files=[{'name': 'justificante.png', 'mimeType': 'image/png', 'buffer': png()}]); A.wait_for_timeout(3000)
+    fts = docs(fid, 'fotos')
+    OK('Mamá sube una foto a la piscina', len(fts) == 1 and list(fts.values())[0]['ref'] == f'events/{ev[0]}' and docs(fid, 'events')[ev[0]].get('nfotos') == 1, (toast(A), len(fts)))
+    cerrar(A)
+    tab(B, 'agenda'); B.locator(f'[data-edit=event][data-id="{ev[0]}"]').first.click(); B.wait_for_timeout(2500)
+    OK('Papá la ve en su móvil', B.locator('#fotosBox .foto img').count() == 1)
+    cerrar(B)
 
     P('\n== Punto 3: medicinas, quién y cuándo ==')
     tab(A, 'salud'); A.click('#fab'); A.wait_for_selector('#frm')

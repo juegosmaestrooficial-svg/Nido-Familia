@@ -15,6 +15,16 @@ service cloud.firestore {
     function isMember(fid) { return signedIn() && exists(memPath(fid, request.auth.uid)); }
     function isAdmin(fid) { return isMember(fid) && get(memPath(fid, request.auth.uid)).data.admin == true; }
     function validName(n) { return n is string && n.size() > 0 && n.size() <= 40; }
+    // Nido Plus. Igual que PLUS en src/plus.js: hay que cambiar los dos a la vez.
+    // Ahora (fase de pruebas) todos tienen Plus. Cuando salga en las tiendas, poner plusModoPrueba() en false:
+    // entonces Plus = pagado (campo plus.hasta, que solo escribe el servidor) o los 30 días gratis desde que se creó el grupo.
+    function plusModoPrueba() { return true; }
+    function plusActivo(fid) {
+      let f = get(famPath(fid)).data;
+      return plusModoPrueba()
+        || f.get('plus', {}).get('hasta', timestamp.value(0)) > request.time
+        || (f.get('createdAt', null) is timestamp && f.createdAt + duration.value(30 * 24, 'h') > request.time);
+    }
     function invPath(code) { return /databases/$(database)/documents/invites/$(code); }
     // Un enlace personal vale si no ha caducado (los antiguos, sin fecha de caducidad, ya no valen).
     function invVivo(inv) { return inv.get('expira', null) is timestamp && inv.expira > request.time; }
@@ -82,8 +92,11 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.createdBy == request.auth.uid
         && validName(request.resource.data.name)
-        && request.resource.data.code is string;
-      allow update: if isAdmin(fid) && request.resource.data.createdBy == resource.data.createdBy;
+        && request.resource.data.code is string
+        && !('plus' in request.resource.data);
+      // Nadie puede darse Plus desde el móvil: el campo «plus» solo lo cambia el servidor
+      allow update: if isAdmin(fid) && request.resource.data.createdBy == resource.data.createdBy
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['plus', 'createdAt']);
       allow delete: if false;
 
       match /members/{mid} {
@@ -146,6 +159,18 @@ service cloud.firestore {
         allow get: if signedIn() && (uid == request.auth.uid || isAdmin(fid));
         allow list: if isAdmin(fid);
         allow delete: if isAdmin(fid) || (signedIn() && uid == request.auth.uid);
+        allow update: if false;
+      }
+
+      // Fotos y documentos (Nido Plus): reducidas en el móvil, como mucho ~800 kB cada una
+      match /fotos/{id} {
+        allow read, delete: if isMember(fid);
+        allow create: if isMember(fid) && plusActivo(fid)
+          && request.resource.data.keys().hasOnly(['ref', 'img', 'mini', 'w', 'h', 'by', 'at'])
+          && request.resource.data.by == request.auth.uid
+          && request.resource.data.ref is string && request.resource.data.ref.matches('^(events|meds|notes)/[A-Za-z0-9_-]{1,40}$')
+          && request.resource.data.img is string && request.resource.data.img.size() < 800000
+          && request.resource.data.mini is string && request.resource.data.mini.size() < 60000;
         allow update: if false;
       }
 

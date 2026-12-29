@@ -34,6 +34,12 @@ alarma('a7', { kind: 'events', title: 'T7 no se hace', body: '', notify: ['ana']
 alarma('a8', { kind: 'tasks', title: 'T8 antiguo', body: '', notify: ['car'], date: hace2.date, hm: hace2.hm });
 // 9) Alguien pide entrar con el código general → aviso a la administradora (Ana)
 b.set(db.doc(`families/${F}/solicitudes/zoe`), { name: 'Zoe', color: '#000', joinCode: 'X', at: FieldValue.serverTimestamp(), avisado: false });
+// 10) Resumen del día (Plus): Bea lo pidió para esta hora y hoy lleva a Leo a natación; Carlos no lo pidió
+const res = en(-2);
+b.set(db.doc(`families/${F}/members/bea`), { name: 'Bea', admin: false, virtual: false, resumen: res.hm, resumenKey: `${TZ}|${res.hm}` });
+b.set(db.doc(`families/${F}/members/leo`), { name: 'Leo', admin: false, virtual: true });
+b.set(db.doc(`families/${F}/events/nata`), { title: 'Natación', days: [res.dow], time: '17:30', end: '18:30', who: ['leo'], resp: 'bea', by: 'ana' });
+b.set(db.doc(`families/${F}/tasks/t1`), { title: 'Poner la lavadora', who: 'bea', days: [res.dow], time: '20:00', done: {}, by: 'ana' });
 await b.commit();
 
 const salida = execFileSync('node', ['scripts/avisos.mjs', '--prueba'], { env: { ...process.env, FIREBASE_PROJECT: 'demo-nido' }, encoding: 'utf8' });
@@ -50,6 +56,8 @@ const res = [
   ['Aviso antiguo (sin opciones nuevas): llega igual', a('Carlos', 'T8 antiguo')],
   ['Solicitud para entrar: avisa a la administradora', a('Ana', 'Quiere entrar en Familia Avisos')],
   ['…y no a quien no administra', !a('Bea', 'Quiere entrar')],
+  ['Resumen del día: le llega a Bea con lo que tiene hoy', salida.split('\n').some((l) => l.includes('· Bea ← Tu día') && l.includes('17:30 Natación: llevas tú a Leo') && l.includes('20:00 Tarea: Poner la lavadora'))],
+  ['…y no a quien no lo pidió', !a('Carlos', 'Tu día') && !a('Ana', 'Tu día')],
 ];
 for (const [t, ok] of res) console.log(`${ok ? '✔' : '✘'} ${t}`);
 const mal = res.filter((r) => !r[1]);

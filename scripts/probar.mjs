@@ -2,6 +2,8 @@
 import assert from 'node:assert';
 import { buildSlots, shopSlots, alarmDoc, shift, localParts, parseTimes, replaceRefs, slotKey, dowDe, cambiosDe, destinatarios, antes, avisoTxt, addDays } from '../src/alarmas.js';
 import { festivoDe, festivosDe, COMUNIDADES, ZONAS, nombreRegion, faltaZona } from '../src/festivos.js';
+import { segundo, resumenDia, textoResumen } from '../src/alarmas.js';
+import { PLUS, estadoPlus, icsDe, enlaceGoogle, datosCal } from '../src/plus.js';
 
 const N = { e: 'Erik', m: 'Mamá', o: 'Oihan', p: 'Papá', g: 'Germán' };
 
@@ -163,4 +165,72 @@ assert.strictEqual(nombreRegion('ES-CN-TF'), 'Canarias · Tenerife');
 assert.strictEqual(nombreRegion('ES-CT-ARAN'), "Cataluña · Val d'Aran");
 // Los festivos locales de la familia siguen funcionando con cualquier comunidad
 assert.strictEqual(festivoDe('2027-05-15', 'ES-MD', [{ date: '2027-05-15', name: 'San Isidro', tipo: 'festivo' }]).name, 'San Isidro');
-console.log('Avisos y festivos: todas las pruebas pasan ✔');
+
+// ---- Nido Plus: segundo aviso ----
+assert.strictEqual(segundo({ alert: 30 }), -1);                 // lo de antes no tiene segundo aviso
+assert.strictEqual(segundo({ alert: 30, aviso2: 1440 }), 1440);
+assert.strictEqual(segundo({ alert: -1, aviso2: 1440 }), -1);   // «No avisar» manda
+const dos = buildSlots('events', { title: 'Dentista', date: '2027-01-14', time: '17:00', end: '18:00', alert: 30, avisoR: 10, avisoP: 0, aviso2: 1440, resp: 'p', pick: 'm' }, N);
+assert.deepStrictEqual(dos.map((x) => `${x.role}|${x.date}|${x.hm}|${x.lead}`).sort(),
+  ['pick|2027-01-13|18:00|1440', 'pick|2027-01-14|18:00|0', 'resp|2027-01-13|17:00|1440', 'resp|2027-01-14|16:50|10']);
+// Segundo aviso igual al primero: no se duplica
+assert.strictEqual(buildSlots('events', { title: 'X', date: '2027-01-14', time: '17:00', alert: 30, avisoR: 30, aviso2: 30, resp: 'p' }, N).length, 1);
+// Quien no quiere aviso tampoco recibe el segundo
+assert.strictEqual(buildSlots('events', { title: 'X', date: '2027-01-14', time: '17:00', end: '18:00', alert: 30, avisoR: 30, avisoP: -1, aviso2: 60, resp: 'p', pick: 'm' }, N).filter((x) => x.role === 'pick').length, 0);
+assert.deepStrictEqual(buildSlots('meds', { name: 'J', times: '09:00', days: [1], alert: 30, aviso: 0, aviso2: 30, notify: ['p'] }, N).map((x) => x.hm).sort(), ['08:30', '09:00']);
+assert.deepStrictEqual(buildSlots('tasks', { title: 'T', who: 'g', days: [1], time: '21:00', alert: 30, aviso: 10, aviso2: 120 }, N).map((x) => x.hm).sort(), ['19:00', '20:50']);
+
+// ---- Nido Plus: resumen del día ----
+const datos = {
+  events: [
+    { id: 'a', title: 'Colegio', days: [1, 2, 3, 4, 5], time: '09:00', end: '14:00', who: ['h', 's'], resp: 'p', pick: 'p', turnos: { '2027-01-13_pick': { de: 'p', a: 'm' } } },
+    { id: 'b', title: 'Fútbol', days: [3], time: '18:00', end: '19:30', who: ['h'], resp: 'm', pick: 'p' },
+    { id: 'c', title: 'Inglés', days: [3], time: '16:00', who: ['s'], resp: 'm', skip: ['2027-01-13'] },
+  ],
+  tasks: [{ title: 'Sacar la basura', who: 'p', days: [3], time: '21:00', done: {} }, { title: 'Hecha', who: 'p', days: [3], done: { '2027-01-13': 'p' } }, { title: 'Llamar al pediatra', who: 'p', days: [], done: {} }],
+  meds: [{ name: 'Dalsy', person: 's', times: '09:00, 21:00', days: [3], notify: ['p'], until: '2027-01-20' }],
+};
+const nombresR = { p: 'Papá', m: 'Mamá', h: 'Hugo', s: 'Sara' };
+const rp = resumenDia(datos, 'p', '2027-01-13', nombresR); // miércoles 13: ese día recoge Mamá el cole
+assert.deepStrictEqual(rp.map((x) => `${x.hm} ${x.txt}`), ['09:00 Colegio: llevas tú a Hugo y Sara', '09:00 Dalsy (Sara)', '19:30 Fútbol: recoges tú a Hugo', '21:00 Tarea: Sacar la basura', '21:00 Dalsy (Sara)', ' Tarea: Llamar al pediatra']);
+const rm = resumenDia(datos, 'm', '2027-01-13', nombresR);
+assert.deepStrictEqual(rm.map((x) => x.txt), ['Colegio: recoges tú a Hugo y Sara', 'Fútbol: llevas tú a Hugo']); // Inglés no se hace ese día
+assert.strictEqual(textoResumen([]), null);
+assert.ok(textoResumen(rp, 3).endsWith('y 3 más'));
+
+// ---- Nido Plus: quién lo tiene ----
+assert.strictEqual(PLUS.modo, 'prueba');
+assert.deepStrictEqual(estadoPlus({}), { activo: true, motivo: 'prueba', hasta: 0 }); // ahora, todos
+PLUS.modo = 'tiendas';
+const DIA_MS = 864e5, t0 = Date.parse('2027-03-01T10:00:00Z');
+assert.strictEqual(estadoPlus({ createdAt: { __ts: t0 } }, t0 + 29 * DIA_MS).motivo, 'regalo');   // 30 días gratis
+assert.strictEqual(estadoPlus({ createdAt: { __ts: t0 } }, t0 + 31 * DIA_MS).activo, false);      // luego, gratis sin Plus
+assert.strictEqual(estadoPlus({ createdAt: { __ts: t0 }, plus: { hasta: { __ts: t0 + 400 * DIA_MS } } }, t0 + 31 * DIA_MS).motivo, 'pagado');
+PLUS.lanzamiento = '2027-03-01';                                                              // grupos de antes del lanzamiento
+assert.strictEqual(estadoPlus({ createdAt: { __ts: Date.parse('2026-12-01') } }, t0 + 10 * DIA_MS).motivo, 'regalo');
+PLUS.modo = 'prueba'; PLUS.lanzamiento = null;
+
+// ---- Nido Plus: pasar al calendario ----
+const evCal = [
+  { id: 'cole', title: 'Colegio', days: [1, 3, 5], time: '09:00', end: '14:00', who: ['h'], resp: 'p', pick: 'm', place: 'CEIP Pérez Galdós; patio', avisoR: 10, alert: 30, skip: ['2027-01-13', '2026-01-01'] },
+  { id: 'dent', title: 'Dentista', date: '2027-01-14', time: '17:00', who: ['h'], alert: 30, avisoR: 1440 },
+  { id: 'sin', title: 'Sin hora', days: [1] },
+];
+const cal = icsDe(evCal, { tz: 'Europe/Madrid', hoy: '2027-01-11', nombres: nombresR, leadDe: (e) => e.avisoR ?? 30, ahora: new Date('2027-01-11T08:00:00Z') });
+assert.strictEqual(cal.n, 2);
+const L = cal.texto.replace(/\r\n /g, '').split('\r\n');
+assert.ok(cal.texto.includes('\r\n') && L[0] === 'BEGIN:VCALENDAR' && L.includes('END:VCALENDAR') && L.includes('TZID:Europe/Madrid'));
+assert.ok(L.includes('DTSTART;TZID=Europe/Madrid:20270111T090000') && L.includes('DTEND;TZID=Europe/Madrid:20270111T140000'));
+assert.ok(L.includes('RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR'));
+assert.ok(L.includes('EXDATE;TZID=Europe/Madrid:20270113T090000'));             // «no se hace» ese día (el pasado, no)
+assert.ok(L.includes('LOCATION:CEIP Pérez Galdós\\; patio'));                   // ; escapado
+assert.ok(L.includes('TRIGGER:-PT10M') && L.includes('TRIGGER:-P1D'));
+assert.ok(L.includes('DTSTART;TZID=Europe/Madrid:20270114T170000') && L.includes('DTEND;TZID=Europe/Madrid:20270114T180000')); // sin fin: 1 hora
+assert.ok(L.includes('UID:cole@nido-familia-app.web.app') && L.filter((l) => l === 'BEGIN:VEVENT').length === 2);
+assert.ok(cal.texto.split('\r\n').every((l) => new TextEncoder().encode(l).length <= 75));    // líneas cortadas como pide el formato
+assert.ok(datosCal(evCal[0], { hoy: '2027-01-11', nombres: nombresR }).det.includes('Lleva: Papá'));
+const g = new URL(enlaceGoogle(evCal[0], { tz: 'Europe/Madrid', hoy: '2027-01-12', nombres: nombresR }));
+assert.strictEqual(g.searchParams.get('dates'), '20270113T090000/20270113T140000');   // desde el martes, la siguiente es el miércoles
+assert.strictEqual(g.searchParams.get('recur'), 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR');
+assert.strictEqual(g.searchParams.get('ctz'), 'Europe/Madrid');
+console.log('Avisos, festivos y Nido Plus: todas las pruebas pasan ✔');

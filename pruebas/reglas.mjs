@@ -143,6 +143,24 @@ await debe('Miembro cambia la comunidad de festivos', NO, () => updateDoc(md(`fa
 await debe('Administradora cambia la comunidad de festivos', SI, () => updateDoc(doc(A.db, `families/${F}`), { region: 'ES-CN-TF' }));
 await debe('Miembro lee la cuenta de otro', NO, () => getDoc(md(`users/${A.uid}`)));
 
+console.log('\n— Nido Plus: nadie se lo activa desde el móvil; fotos solo de los del grupo —');
+const foto = (P, extra = {}) => setDoc(doc(collection(P.db, `families/${F}/fotos`)), { ref: 'events/d1', img: 'data:image/jpeg;base64,' + 'A'.repeat(1000), mini: 'data:image/jpeg;base64,AAAA', w: 10, h: 10, by: P.uid, at: serverTimestamp(), ...extra });
+await debe('La administradora se pone Plus a mano', NO, () => updateDoc(doc(A.db, `families/${F}`), { plus: { hasta: Timestamp.fromMillis(Date.now() + 365 * 864e5) } }));
+await debe('La administradora cambia la fecha de creación (para alargar el mes gratis)', NO, () => updateDoc(doc(A.db, `families/${F}`), { createdAt: Timestamp.fromMillis(Date.now()) }));
+await debe('Crear un grupo que ya traiga Plus', NO, () => setDoc(doc(Z.db, 'families/famPlus'), { name: 'Trampa', code: 'TRAMPA', createdBy: Z.uid, plus: { hasta: Timestamp.fromMillis(Date.now() + 864e5) } }));
+await debe('Un miembro sube una foto (fase de pruebas: todos tienen Plus)', SI, () => foto(M));
+await debe('…y la ve la otra persona del grupo', SI, async () => assert.strictEqual((await getDocs(collection(A.db, `families/${F}/fotos`))).size, 1));
+await debe('Un desconocido ve las fotos del grupo', NO, () => getDocs(collection(Z.db, `families/${F}/fotos`)));
+await debe('Un desconocido sube una foto al grupo', NO, () => foto(Z));
+await debe('Subir una foto firmada por otro', NO, () => foto(M, { by: A.uid }));
+await debe('Subir una foto demasiado grande', NO, () => foto(M, { img: 'data:image/jpeg;base64,' + 'A'.repeat(820000) }));
+await debe('Subir una foto con campos de más', NO, () => foto(M, { extra: 1 }));
+await debe('Colgar una foto de algo que no es actividad, medicina o nota', NO, () => foto(M, { ref: 'members/x' }));
+await debe('Cambiar una foto ya subida', NO, async () => { const q = await getDocs(collection(M.db, `families/${F}/fotos`)); await updateDoc(q.docs[0].ref, { w: 99 }); });
+await debe('Borrar una foto', SI, async () => { const q = await getDocs(collection(M.db, `families/${F}/fotos`)); await deleteDoc(q.docs[0].ref); });
+await debe('Apuntarse el resumen del día en su propia ficha', SI, () => updateDoc(doc(M.db, `families/${F}/members/${M.uid}`), { resumen: '08:00', resumenKey: 'Europe/Madrid|08:00' }));
+await debe('Apuntarle el resumen a otro', NO, () => updateDoc(doc(M.db, `families/${F}/members/${A.uid}`), { resumen: '08:00', resumenKey: 'Europe/Madrid|08:00' }));
+
 const mal = resultados.filter((r) => !r[0]);
 console.log(`\nReglas: ${resultados.length - mal.length} de ${resultados.length} comprobaciones bien.`);
 for (const P of [A, M, X, Y, Z]) await deleteApp(P.app);

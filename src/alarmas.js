@@ -50,6 +50,12 @@ export function antes(d, campo) {
   const n = Number(v);
   return n === -1 || OPC_AVISO.includes(n) ? n : LEAD;
 }
+/** Segundo aviso (Nido Plus): -1 si no tiene. */
+export function segundo(d) {
+  if (!avisa(d) || d.aviso2 == null || d.aviso2 === '') return -1;
+  const n = Number(d.aviso2);
+  return OPC_AVISO.includes(n) ? n : -1;
+}
 
 /** Lista de avisos (slots) que genera un documento. */
 export function buildSlots(col, d, names = {}) {
@@ -74,19 +80,24 @@ export function buildSlots(col, d, names = {}) {
     const k = kids ? ` (${kids})` : '';
     const place = d.place ? ` · ${d.place}` : '';
     const aR = antes(d, 'avisoR'), aP = antes(d, 'avisoP');
-    if (d.resp) add(d.time, aR, [d.resp], `Llevar: ${d.title || 'actividad'}${k} · ${d.time}`, `Te toca llevar${place} · empieza a las ${d.time}`, { role: 'resp' });
-    if (d.pick && !Number.isNaN(toMin(d.end))) add(d.end, aP, [d.pick], `Recoger: ${d.title || 'actividad'}${k} · ${d.end}`, `Te toca recoger${place} · termina a las ${d.end}`, { role: 'pick' });
+    const a2 = segundo(d); // segundo aviso (Plus): para quien lleva y quien recoge
+    const llevar = (lead) => d.resp && add(d.time, lead, [d.resp], `Llevar: ${d.title || 'actividad'}${k} · ${d.time}`, `Te toca llevar${place} · empieza a las ${d.time}`, { role: 'resp' });
+    const recoger = (lead) => d.pick && !Number.isNaN(toMin(d.end)) && add(d.end, lead, [d.pick], `Recoger: ${d.title || 'actividad'}${k} · ${d.end}`, `Te toca recoger${place} · termina a las ${d.end}`, { role: 'pick' });
+    llevar(aR); recoger(aP);
+    if (a2 >= 0) { if (aR >= 0 && a2 !== aR) llevar(a2); if (aP >= 0 && a2 !== aP) recoger(a2); }
     const others = (d.notify || []).filter((x) => x && x !== d.resp && x !== d.pick);
     add(d.time, aR >= 0 ? aR : LEAD, others, `${d.title || 'Actividad'}${k} · ${d.time}`,
       [d.resp && nm(d.resp) ? `Lleva: ${nm(d.resp)}` : '', d.pick && nm(d.pick) ? `Recoge: ${nm(d.pick)}` : '', d.place || '', `Empieza a las ${d.time}`].filter(Boolean).join(' · '));
   }
   if (col === 'meds') {
-    const a = antes(d, 'aviso');
-    parseTimes(d.times).forEach((t) =>
-      add(t, a, d.notify || [], `Toma: ${d.name || 'medicamento'} · ${t}`, [nm(d.person), d.dose, `a las ${t}`].filter(Boolean).join(' · '), { until: d.until || null }));
+    const a = antes(d, 'aviso'), a2 = segundo(d);
+    for (const lead of a2 >= 0 && a >= 0 && a2 !== a ? [a, a2] : [a]) parseTimes(d.times).forEach((t) =>
+      add(t, lead, d.notify || [], `Toma: ${d.name || 'medicamento'} · ${t}`, [nm(d.person), d.dose, `a las ${t}`].filter(Boolean).join(' · '), { until: d.until || null }));
   }
   if (col === 'tasks' && d.time) {
-    add(d.time, antes(d, 'aviso'), [...(d.notify || []), ...(d.who ? [d.who] : [])], `Tarea: ${d.title || ''} · ${d.time}`, d.who ? `Le toca a ${nm(d.who)} · a las ${d.time}` : `A las ${d.time}`);
+    const a = antes(d, 'aviso'), a2 = segundo(d);
+    for (const lead of a2 >= 0 && a >= 0 && a2 !== a ? [a, a2] : [a])
+      add(d.time, lead, [...(d.notify || []), ...(d.who ? [d.who] : [])], `Tarea: ${d.title || ''} · ${d.time}`, d.who ? `Le toca a ${nm(d.who)} · a las ${d.time}` : `A las ${d.time}`);
   }
   return out;
 }
@@ -170,4 +181,42 @@ export function replaceRefs(data, oldId, newId) {
     }
   }
   return patch;
+}
+
+
+/* ---------- Resumen del día (Nido Plus): lo que tiene cada persona hoy ---------- */
+export const HORAS_RESUMEN = ['07:00', '07:30', '08:00', '08:30', '09:00'];
+const quienDia = (e, f, rol) => { const t = e.turnos?.[`${f}_${rol}`]; return t ? t.a || null : e[rol] || null; };
+const ocurreDia = (e, f) => (e.date ? e.date === f : (e.days || []).includes(dowDe(f))) && !(e.skip || []).includes(f);
+/** Líneas del resumen de hoy para una persona: [{ hm, txt }], ordenadas por hora. */
+export function resumenDia({ events = [], tasks = [], meds = [] }, uid, fecha, nombres = {}) {
+  const nm = (x) => nombres[x] || '';
+  const out = [];
+  for (const e of events) {
+    if (!e.time || !ocurreDia(e, fecha)) continue;
+    const kids = (e.who || []).filter((x) => x !== uid).map(nm).filter(Boolean).join(' y ');
+    const a = kids ? ` a ${kids}` : '';
+    const r = quienDia(e, fecha, 'resp') === uid, p = quienDia(e, fecha, 'pick') === uid;
+    if (r && p) out.push({ hm: e.time, txt: `${e.title}: llevas y recoges tú${a}` });
+    else if (r) out.push({ hm: e.time, txt: `${e.title}: llevas tú${a}` });
+    else if (p) out.push({ hm: e.end || e.time, txt: `${e.title}: recoges tú${a}` });
+    else if ((e.who || []).includes(uid) || (e.notify || []).includes(uid)) out.push({ hm: e.time, txt: e.title });
+  }
+  for (const t of tasks) {
+    // Igual que en la app: las semanales, si toca hoy y no está hecha; las de una vez, mientras no estén hechas
+    const toca = t.days?.length ? t.days.includes(dowDe(fecha)) && !t.done?.[fecha] : !Object.keys(t.done || {}).length && (!t.date || t.date <= fecha);
+    if (toca && t.who === uid) out.push({ hm: t.time || '', txt: `Tarea: ${t.title}` });
+  }
+  for (const m of meds) {
+    if (!(m.days || []).includes(dowDe(fecha)) || (m.until && fecha > m.until) || !(m.notify || []).includes(uid)) continue;
+    for (const hm of parseTimes(m.times)) out.push({ hm, txt: `${m.name}${nm(m.person) ? ' (' + nm(m.person) + ')' : ''}` });
+  }
+  return out.sort((a, b) => (a.hm || '99').localeCompare(b.hm || '99'));
+}
+/** Texto del aviso del resumen (o null si hoy no tiene nada). */
+export function textoResumen(lineas, max = 6) {
+  if (!lineas.length) return null;
+  const vis = lineas.slice(0, max).map((l) => (l.hm ? `${l.hm} ${l.txt}` : l.txt));
+  if (lineas.length > max) vis.push(`y ${lineas.length - max} más`);
+  return vis.join(' · ');
 }

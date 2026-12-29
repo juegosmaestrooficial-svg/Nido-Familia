@@ -4,10 +4,11 @@ import { getAuth, onAuthStateChanged, signInAnonymously, GoogleAuthProvider, lin
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection, onSnapshot, writeBatch,
-  serverTimestamp, arrayUnion, arrayRemove, deleteField, query, where, orderBy, limit, Timestamp, runTransaction, connectFirestoreEmulator
+  serverTimestamp, arrayUnion, arrayRemove, deleteField, query, where, orderBy, limit, Timestamp, runTransaction, connectFirestoreEmulator, increment
 } from "firebase/firestore";
 import { firebaseConfig } from "./config.js";
-import { buildSlots, shopSlots, alarmDoc, replaceRefs, zona, avisa, LEAD, dowDe, addDays, cambiosDe, antes, avisoTxt, OPC_AVISO } from "./alarmas.js";
+import { buildSlots, shopSlots, alarmDoc, replaceRefs, zona, avisa, LEAD, dowDe, addDays, cambiosDe, antes, avisoTxt, OPC_AVISO, segundo, HORAS_RESUMEN } from "./alarmas.js";
+import { PLUS, estadoPlus, icsDe, enlaceGoogle, prepararFoto } from "./plus.js";
 import { festivoDe, festivosDe, COMUNIDADES, ZONAS, nombreRegion, partes, faltaZona } from "./festivos.js";
 
 /* ---------- Firebase ---------- */
@@ -200,6 +201,7 @@ const namesMap = () => Object.fromEntries(S.members.map((m) => [m.id, m.name]));
 /** Añade al lote el documento de avisos de un elemento (o lo borra si ya no tiene avisos). */
 function alarmOps(b, coll, id, data) {
   const ref = fdoc("alarms", `${coll}_${id}`);
+  if (data && !esPlus() && data.aviso2 != null) data = { ...data, aviso2: -1 }; // el segundo aviso es de Plus
   const slots = data ? (coll === "settings" ? shopPlanSlots(data) : buildSlots(coll, data, namesMap())) : [];
   const a = alarmDoc(`${coll}/${id}`, zona(S.fam?.tz), slots, (data && data.skip) || [], coll === "events" && data ? cambiosDe(data, today()) : {});
   if (a) b.set(ref, a); else b.delete(ref);
@@ -579,6 +581,142 @@ function addDraftPerson() {
   n.value = ""; r.value = ""; drawPeople(); n.focus();
 }
 
+/* ---------- Nido Plus ---------- */
+const plus = () => estadoPlus(S.fam);
+const esPlus = () => plus().activo;
+const PLUSTAG = '<span class="plus" title="Nido Plus">PLUS</span>';
+const fechaCorta = (x) => new Date(x).toLocaleDateString("es-ES", { day: "numeric", month: "long" });
+function plusEstadoTxt() {
+  const p = plus();
+  if (p.motivo === "prueba") return "Estás probando Nido con Plus incluido. Lo marcado con PLUS no estará en la versión gratuita.";
+  if (p.motivo === "regalo") return `Tenéis Plus gratis hasta el ${fechaCorta(p.hasta)}.`;
+  if (p.motivo === "pagado") return `Plus activo hasta el ${fechaCorta(p.hasta)}.`;
+  return "Ahora usáis la versión gratuita.";
+}
+function openPlus() {
+  cur = { kind: "plus" };
+  const p = plus();
+  const F = [["Fotos y documentos", "Adjunta fotos a actividades, medicinas y notas: recetas, justificantes del cole, informes, la circular de la excursión…"],
+    ["Pasar al calendario", "Lleva las actividades al calendario del iPhone o de Google, con su aviso. Todas o solo las tuyas."],
+    ["Segundo aviso", "Dos avisos para lo importante: por ejemplo, el día antes y 10 minutos antes."],
+    ["Resumen del día", "Cada mañana, a la hora que elijas, lo que tienes hoy: a quién llevas, a quién recoges, tareas y medicinas."]];
+  $("#sheet").innerHTML = `<div class="shbar"><button type="button" class="shx" data-act="cancel" aria-label="Cerrar">✕</button><h2>Nido Plus</h2><span></span></div>
+    <div class="card ${p.activo ? "ok" : ""}"><b>${esc(plusEstadoTxt())}</b>${p.motivo === "prueba" ? '<div class="sub">Ahora mismo no se puede pagar nada: Plus es gratis para todos mientras se prueba la app.</div>' : ""}</div>
+    ${F.map(([t, d]) => `<div class="card"><b>${esc(t)}</b> ${PLUSTAG}<div class="sub">${esc(d)}</div></div>`).join("")}
+    <div class="card"><b>Para toda la familia: ${esc(PLUS.precioMes)} al mes o ${esc(PLUS.precioAno)} al año</b>
+      <div class="sub">Un solo pago vale para todo el grupo. Cuando Nido salga en Google Play y App Store, cada familia tendrá ${PLUS.pruebaDias} días de Plus gratis para probarlo.</div></div>
+    <p class="sub">Todo lo demás es y seguirá siendo gratis y sin anuncios: agenda, compra, tareas, medicinas, avisos, «No puedo / Voy yo»…</p>
+    <div class="acts"><span></span><button class="btn" data-act="cancel">Entendido</button></div>`;
+  $("#ov").classList.add("open");
+}
+/** Bloque de un extra de Plus cuando el grupo no lo tiene. */
+const sinPlus = (txt) => `<div class="card"><b>${esc(txt)}</b> ${PLUSTAG}<div class="sub">Es parte de Nido Plus.</div><button type="button" class="btn ghost sm" data-act="plus" style="margin-top:8px">Ver Nido Plus</button></div>`;
+
+/* ---------- Fotos y documentos (Plus) ---------- */
+const FOTO_COLS = ["events", "meds", "notes"];
+async function cargarFotos() {
+  const box = $("#fotosBox"); if (!box) return;
+  const ref = box.dataset.ref;
+  let fs = [];
+  try { fs = (await getDocs(query(fcol("fotos"), where("ref", "==", ref)))).docs.map((d) => ({ id: d.id, ...d.data() })); } catch (x) { console.error(x); }
+  if (!$("#fotosBox")) return;
+  fs.sort((a, b) => ms(a.at) - ms(b.at));
+  $("#fotosBox .fotosgrid").innerHTML = fs.map((f) => `<button type="button" class="foto" data-foto="${esc(f.id)}" aria-label="Ver foto"><img src="${esc(f.mini)}" alt=""></button>`).join("")
+    + `<label class="foto mas" aria-label="Añadir foto"><input type="file" accept="image/*" multiple id="fotoIn" hidden><span>＋</span><small>Añadir</small></label>`;
+}
+function fotosHtml(coll, id) {
+  if (!FOTO_COLS.includes(coll)) return "";
+  if (!esPlus()) return sinPlus("Fotos y documentos");
+  if (!id) return `<div class="f"><span>Fotos y documentos ${PLUSTAG}</span><span class="hint">Guarda primero y luego podrás añadir fotos (recetas, justificantes, informes…).</span></div>`;
+  setTimeout(cargarFotos, 0);
+  return `<div class="f" id="fotosBox" data-ref="${coll}/${esc(id)}"><span>Fotos y documentos ${PLUSTAG}</span><div class="fotosgrid"><span class="sub">Cargando…</span></div><span class="hint">Recetas, justificantes del cole, informes… Se ven en todos los móviles de la familia.</span></div>`;
+}
+async function subirFotos(files) {
+  const box = $("#fotosBox"); if (!box || !files.length) return;
+  const [coll, id] = box.dataset.ref.split("/");
+  let ok = 0;
+  for (const file of [...files].slice(0, 6)) {
+    toast(`Preparando foto ${ok + 1}…`, 20000);
+    try {
+      const f = await prepararFoto(file, DEMO ? { max: 900, limite: 180000 } : {});
+      const bt = writeBatch(db);
+      bt.set(doc(fcol("fotos")), { ref: box.dataset.ref, ...f, by: S.uid, at: serverTimestamp() });
+      bt.update(fdoc(coll, id), { nfotos: increment(1) });
+      await bt.commit(); ok++;
+    } catch (x) { console.error(x); toast(x.message?.startsWith("Elige") || x.message?.startsWith("No se ha") || x.message?.startsWith("La foto") ? x.message : DEMO ? "En la demo caben pocas fotos: borra alguna o pulsa Reiniciar." : "No se pudo guardar la foto (" + (x.code || x.message) + ")"); return cargarFotos(); }
+  }
+  toast(ok === 1 ? "Foto guardada. Toda la familia la ve ya." : `${ok} fotos guardadas.`);
+  cargarFotos();
+}
+async function verFoto(id) {
+  const v = document.createElement("div"); v.id = "visor"; v.innerHTML = '<p class="sub">Cargando…</p>'; document.body.appendChild(v);
+  const d = await getDoc(fdoc("fotos", id)).catch(() => null);
+  if (!d?.exists()) { v.remove(); return toast("Esa foto ya no está."); }
+  const f = d.data();
+  v.innerHTML = `<div class="vbar"><button type="button" class="shx" data-visor="cerrar" aria-label="Cerrar">✕</button><span class="sub">${av(f.by)} ${esc(nm(f.by))} · ${esc(new Date(ms(f.at) || Date.now()).toLocaleDateString("es-ES", { day: "numeric", month: "short" }))}</span><button type="button" class="btn ghost sm" data-visor="borrar" data-id="${esc(id)}" data-ref="${esc(f.ref)}">Borrar</button></div>
+    <div class="vimg"><img src="${esc(f.img)}" alt="Foto"></div>`;
+}
+async function borrarFoto(id, ref) {
+  const [coll, pid] = ref.split("/");
+  const bt = writeBatch(db); bt.delete(fdoc("fotos", id));
+  if (S[coll]?.some((x) => x.id === pid)) bt.update(fdoc(coll, pid), { nfotos: increment(-1) });
+  await run(bt.commit(), "Foto borrada.");
+  $("#visor")?.remove(); cargarFotos();
+}
+/** Al borrar algo, se borran también sus fotos. */
+async function borrarFotosDe(coll, id) {
+  if (!FOTO_COLS.includes(coll)) return;
+  try { const q = await getDocs(query(fcol("fotos"), where("ref", "==", `${coll}/${id}`))); if (q.docs.length) { const bt = writeBatch(db); q.docs.forEach((d) => bt.delete(d.ref)); await bt.commit(); } } catch (x) { console.error(x); }
+}
+const clip = (x) => (x.nfotos > 0 ? ` · 📎 ${x.nfotos}` : "");
+
+/* ---------- Pasar al calendario (Plus) ---------- */
+const esIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const leadCal = (e) => { const a = antes(e, "avisoR"); return a >= 0 ? a : antes(e, "avisoP"); };
+async function entregarIcs(texto, nombre) {
+  const file = new File([texto], nombre, { type: "text/calendar" });
+  if (esIOS() && !standalone) { location.href = "data:text/calendar;charset=utf-8," + encodeURIComponent(texto); return; }
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: "Nido" }); return; } catch (x) { if (x.name === "AbortError") return; }
+  }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  toast("Descargado «" + nombre + "». Ábrelo para añadirlo a tu calendario.", 8000);
+}
+const optsCal = () => ({ tz: zona(S.fam?.tz), hoy: today(), nombres: namesMap(), leadDe: leadCal });
+function calHtml(e) {
+  if (!e || !e.time) return "";
+  if (!esPlus()) return sinPlus("Pasar al calendario");
+  const g = enlaceGoogle(e, optsCal());
+  return `<div class="f"><span>Pasar al calendario ${PLUSTAG}</span><div class="pills" style="gap:8px"><button type="button" class="btn ghost sm" data-ics="${esc(e.id)}">Calendario del iPhone</button>${g ? `<a class="btn ghost sm" style="text-decoration:none" href="${esc(g)}" target="_blank" rel="noopener">Google Calendar</a>` : ""}</div>
+    <span class="hint">Se copia al calendario del móvil. Si luego cambias algo aquí, vuelve a pasarlo.</span></div>`;
+}
+function openCalendario() {
+  cur = { kind: "calendario" };
+  if (!esPlus()) { $("#sheet").innerHTML = `<h2>Pasar al calendario</h2>${sinPlus("Pasar al calendario")}<div class="acts"><span></span><button class="btn ghost" data-act="cancel">Cerrar</button></div>`; return $("#ov").classList.add("open"); }
+  $("#sheet").innerHTML = `<div class="shbar"><button type="button" class="shx" data-act="cancel" aria-label="Cerrar">✕</button><h2>Pasar al calendario</h2><span></span></div>
+    <p class="sub">Copia las actividades de Nido al calendario de tu móvil, con su aviso. ${PLUSTAG}</p>
+    <div class="f"><span>¿Qué actividades?</span><div class="pills"><label><input type="radio" name="calQue" value="mias" checked><span>Las mías</span></label><label><input type="radio" name="calQue" value="todas"><span>Todas las de la familia</span></label></div>
+    <span class="hint">«Las mías»: las que llevas, recoges o son para ti.</span></div>
+    <div class="acts" style="justify-content:flex-start"><button class="btn" data-act="calIos">Calendario del iPhone</button><button class="btn ghost" data-act="calArchivo">Archivo para Google u Outlook</button></div>
+    <div class="card" style="margin-top:14px"><b>Cómo se hace</b><div class="sub"><b>iPhone:</b> pulsa el botón y luego «Añadir todo».<br><b>Google Calendar:</b> descarga el archivo y en calendar.google.com ve a Ajustes → Importar. Una sola actividad se añade más fácil desde su ficha («Google Calendar»).<br>El calendario no se actualiza solo: si cambias algo en Nido, vuelve a pasarlo.</div></div>`;
+  $("#ov").classList.add("open");
+}
+function exportarCal() {
+  const que = document.querySelector("[name=calQue]:checked")?.value || "mias", u = S.uid;
+  const evs = S.events.filter((e) => que === "todas" || [e.resp, e.pick].includes(u) || (e.who || []).includes(u) || (e.notify || []).includes(u)).filter((e) => !e.date || e.date >= today());
+  const { texto, n } = icsDe(evs, optsCal());
+  if (!n) return toast("No hay actividades con hora para pasar.");
+  return entregarIcs(texto, que === "todas" ? "nido-familia.ics" : "nido-mis-actividades.ics");
+}
+
+/* ---------- Resumen del día (Plus) ---------- */
+function resumenHtml() {
+  const m = me(), v = m.resumen || "";
+  if (!esPlus()) return `<div class="card row"><div class="grow"><b>Resumen del día</b> ${PLUSTAG}<div class="sub">Cada mañana, lo que tienes hoy.</div></div><button class="btn ghost sm" data-act="plus">Ver</button></div>`;
+  return `<div class="card row"><div class="grow"><b>Resumen del día</b> ${PLUSTAG}<div class="sub">Cada mañana te llega lo que tienes hoy: a quién llevas o recoges, tareas y medicinas.</div></div>
+    <select id="resumen" style="width:auto">${[["", "No"], ...HORAS_RESUMEN.map((h) => [h, "A las " + h])].map(([x, y]) => `<option value="${x}"${v === x ? " selected" : ""}>${y}</option>`).join("")}</select></div>`;
+}
 /** Próximo día (desde hoy) en que hay esta actividad. */
 function proximaVez(e, desde = today()) {
   if (e.date) return e.date >= desde ? e.date : null;
@@ -669,7 +807,7 @@ function evRow(e, f = null) {
   };
   return `<div class="card row${skipped ? " skipped" : ""}${hueco ? " hueco" : ""}" data-edit="event" data-id="${esc(e.id)}" role="button" tabindex="0"><div class="t">${esc(e.time)}</div>
   <div class="grow"><b>${esc(e.title)}</b> <span class="tag" style="--c:${c[1]}">${c[0]}</span>
-  <div class="sub">${[e.date ? fdate(e.date) : "", e.end ? "Hasta las " + esc(e.end) : "", e.place ? esc(e.place) : ""].filter(Boolean).join(" · ")}</div>
+  <div class="sub">${[e.date ? fdate(e.date) : "", e.end ? "Hasta las " + esc(e.end) : "", e.place ? esc(e.place) : ""].filter(Boolean).join(" · ")}${clip(e)}</div>
   <div class="roles">${(e.who || []).filter(mem).length ? "Para " + (e.who || []).filter(mem).map(pp).join("") : ""}${rolTxt("resp")}${rolTxt("pick")}</div>
   ${avisa(e) && avisosTxt(e, f) ? `<div class="sub">Aviso a ${esc(avisosTxt(e, f))}</div>` : ""}${skipped ? "" : turnoBtns(e, f, true)}${skipBtn}</div></div>`;
 }
@@ -680,7 +818,7 @@ const tomaTxt = (l) => `La dio ${nm(quienDio(l))}${l.hora || horaDe(l.at) ? " a 
 function medRow(m, t) {
   const k = logKey(m.id, t), l = S.log[k], on = !!l;
   return `<div class="card row ${on ? "done" : ""}"><button class="chk ${on ? "on" : ""}" data-take="${esc(m.id)}|${esc(t)}" aria-label="${on ? "Ver la toma" : "Marcar toma"}">${on ? TICK : ""}</button>
-  <div class="t">${esc(t)}</div><div class="grow"><b>${esc(m.name)}</b><div class="sub">${av(m.person)} ${esc(nm(m.person))} · ${esc(m.dose)}</div>${on ? `<div class="sub dada">${esc(tomaTxt(l))}</div>` : ""}</div></div>`;
+  <div class="t">${esc(t)}</div><div class="grow"><b>${esc(m.name)}</b><div class="sub">${av(m.person)} ${esc(nm(m.person))} · ${esc(m.dose)}${clip(m)}</div>${on ? `<div class="sub dada">${esc(tomaTxt(l))}</div>` : ""}</div></div>`;
 }
 function taskRow(t) {
   const d = taskDone(t);
@@ -699,7 +837,7 @@ function planCard() {
 }
 function noteRow(x) {
   return `<div class="card" data-edit="note" data-id="${esc(x.id)}" role="button" tabindex="0">${x.pinned ? '<span class="tag" style="--c:#e0a100">Fijada</span> ' : ""}<span style="white-space:pre-wrap">${esc(x.text)}</span>
-  <div class="sub">${av(x.by)} ${esc(nm(x.by))} · ${new Date(ms(x.at) || Date.now()).toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" })}</div></div>`;
+  <div class="sub">${av(x.by)} ${esc(nm(x.by))} · ${new Date(ms(x.at) || Date.now()).toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" })}${clip(x)}</div></div>`;
 }
 
 const V = {
@@ -714,7 +852,9 @@ const V = {
     const notasHoy = (() => { const p = S.notes.filter((x) => x.pinned).sort((a, b) => ms(b.at) - ms(a.at)); return p.length ? p : [...S.notes].sort((a, b) => ms(b.at) - ms(a.at)).slice(0, 2); })();
     const dif = nx ? nx.at - n : 0;
     const recent = S.notices.filter((x) => Date.now() - ms(x.at) < 864e5 && ((x.to || []).includes(uid) || x.by === uid));
-    return `${viewEspera()}${viewSolicitudes()}${pushBlocked() ? `<div class="card"><b>Los avisos están bloqueados en este móvil</b><div class="sub">Sin ellos no te llegarán los recordatorios. Actívalos en Ajustes del móvil → Notificaciones → Nido (o en el candado de la barra del navegador).</div></div>` : ""}
+    const avisoPlus = plus().motivo === "prueba" && !lsGet("nido.plusVisto") ? `<div class="card plusbox"><b>Estás probando Nido con Plus incluido</b> ${PLUSTAG}<div class="sub">Lo marcado con PLUS (fotos, pasar al calendario, segundo aviso y resumen del día) no estará en la versión gratuita. Todo lo demás seguirá siendo gratis.</div>
+      <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="plus">Ver qué incluye</button><button class="btn ghost sm" data-act="plusVisto">Entendido</button></div></div>` : "";
+    return `${viewEspera()}${viewSolicitudes()}${avisoPlus}${pushBlocked() ? `<div class="card"><b>Los avisos están bloqueados en este móvil</b><div class="sub">Sin ellos no te llegarán los recordatorios. Actívalos en Ajustes del móvil → Notificaciones → Nido (o en el candado de la barra del navegador).</div></div>` : ""}
     <div class="hero">${nx ? `<div>Tu próximo aviso</div><div class="big">${esc(fromMin(nx.at))} · ${esc(nx.label)}</div><div class="sub">${esc(nx.cuando)}${esc(nx.t)}${nx.sub ? " · " + esc(nx.sub) : ""} · faltan ${dif < 60 ? dif + " min" : Math.floor(dif / 60) + " h " + (dif % 60) + " min"}</div>`
       : `<div>Hola, ${esc(me().name)}</div><div class="big">Hoy no te quedan avisos</div><div class="sub">Lo que se apunte con aviso para ti aparecerá aquí.</div>`}
       <div style="margin-top:14px"><button class="btn" data-act="notice">Avisar a la familia ahora</button></div></div>
@@ -814,6 +954,7 @@ function field([k, type, label, a], v) {
   else if (type === "member") h = `<select name="${k}"><option value="">Nadie</option>${S.members.map((m) => `<option value="${esc(m.id)}"${m.id === v ? " selected" : ""}>${esc(m.name)}</option>`).join("")}</select>`;
   else if (type === "multi") h = `<div class="pills">${S.members.map((m) => `<label><input type="checkbox" name="${k}" value="${esc(m.id)}"${(v || []).includes(m.id) ? " checked" : ""}><span>${esc(m.name)}${m.virtual ? " *" : ""}</span></label>`).join("")}</div>`;
   else if (type === "days") h = `<div class="pills">${ORDER.map((d) => `<label><input type="checkbox" name="${k}" value="${d}"${(v || []).includes(d) ? " checked" : ""}><span>${DS[d]}</span></label>`).join("")}</div>`;
+  else if (type === "alert2") h = `<select name="${k}">${[[-1, "No"], ...OPC_AVISO.map((x) => [x, avisoTxt(x)[0].toUpperCase() + avisoTxt(x).slice(1)])].map(([x, y]) => `<option value="${x}"${+v === x ? " selected" : ""}>${y}</option>`).join("")}</select>`;
   else if (type === "alert") h = `<select name="${k}">${[...OPC_AVISO.map((x) => [x, avisoTxt(x)[0].toUpperCase() + avisoTxt(x).slice(1)]), [-1, "No avisar"]].map(([x, y]) => `<option value="${x}"${+v === x ? " selected" : ""}>${y}</option>`).join("")}</select>`;
   else if (type === "when") {
     // v es la actividad entera: con fecha → un solo día; si no → se repite cada semana
@@ -826,10 +967,13 @@ function field([k, type, label, a], v) {
   else if (type === "check") h = `<div class="pills"><label><input type="checkbox" name="${k}"${v ? " checked" : ""}><span>Sí</span></label></div>`;
   else if (type === "color") h = `<div class="pills">${COLORS.map((c) => `<label><input type="radio" name="${k}" value="${c}"${c === v ? " checked" : ""}><span style="background:${c};border-color:${c};color:#fff">●</span></label>`).join("")}</div>`;
   else h = `<input type="${type}" name="${k}" value="${esc(v)}"${type === "text" ? ' maxlength="80"' : ""}>`;
-  return `<div class="f"><span>${esc(label)}</span>${h}${type !== "sel" ? hint : ""}</div>`;
+  return `<div class="f"><span>${esc(label)}${type === "alert2" ? " " + PLUSTAG : ""}</span>${h}${type !== "sel" ? hint : ""}</div>`;
 }
 function openForm(kind, id) {
-  const [title, coll, fields] = SPEC[kind];
+  const [title, coll, fields0] = SPEC[kind];
+  // Segundo aviso (Plus): detrás del último aviso
+  const fields = [...fields0];
+  if (esPlus() && ["event", "task", "med"].includes(kind)) { const i = fields.map((f) => f[1]).lastIndexOf("alert"); fields.splice(i + 1, 0, ["aviso2", "alert2", "Segundo aviso", kind === "event" ? "Otro aviso más para quien lleva y quien recoge. Por ejemplo: el día antes." : "Otro aviso más. Por ejemplo: el día antes."]); }
   const it = id ? S[coll].find((x) => x.id === id) : null;
   const all = S.members.filter((m) => !m.virtual).map((m) => m.id);
   const def = { event: { cat: "extra", days: [dow()], time: "17:00", alert: LEAD, notify: [], resp: S.uid, pick: "" }, task: { who: S.uid, days: [], alert: LEAD }, shop: { cat: lsGet("nido.shopcat") || SHOPC[0] }, med: { days: ORDER, alert: LEAD, notify: [S.uid], times: "09:00" }, note: {}, contact: {}, member: { color: COLORS[S.members.length % COLORS.length] } }[kind];
@@ -837,6 +981,7 @@ function openForm(kind, id) {
   // Antelación de cada aviso (lo que ya existía, sin el campo nuevo, sale como estaba: 30 min o «No avisar»)
   if (kind === "event") v = { ...v, avisoR: antes(v, "avisoR"), avisoP: antes(v, "avisoP") };
   if (kind === "task" || kind === "med") v = { ...v, aviso: antes(v, "aviso") };
+  if (["event", "task", "med"].includes(kind)) v = { ...v, aviso2: segundo(v) };
   cur = { kind, coll, fields, id };
   const canDel = it && (kind !== "member" || (isAdmin() && id !== S.uid) || (it.virtual));
   const extra = kind === "member" && it && isAdmin() && id !== S.uid && !it.virtual ? `<div class="f"><span>Administrador</span><div class="pills"><label><input type="checkbox" name="admin"${it.admin ? " checked" : ""}><span>Puede gestionar el grupo</span></label></div></div>` : "";
@@ -845,7 +990,7 @@ function openForm(kind, id) {
   const unDia = kind === "event" && it && !it.date && (it.resp || it.pick) ? `<div class="card undia"><b>¿Solo un día cambia quién lleva o recoge?</b><div class="sub">Por ejemplo: este miércoles recoge Mamá. Las demás semanas siguen igual.</div>
     <button type="button" class="btn sm" data-undia="${esc(it.id)}" style="margin-top:8px">Cambiar un día</button>${cambiosLista(it, false)}</div>` : "";
   $("#sheet").innerHTML = `<form id="frm"><div class="shbar"><button type="button" class="shx" data-act="cancel" aria-label="Cerrar sin guardar">✕</button><h2>${it ? "Editar" : "Nuevo"}: ${title.toLowerCase()}</h2><button class="btn sm">Guardar</button></div>
-  ${unDia}${fields.map((f) => field(f, f[1] === "when" ? v : v[f[0]])).join("")}${extra}${note}
+  ${unDia}${fields.map((f) => field(f, f[1] === "when" ? v : v[f[0]])).join("")}${extra}${note}${fotosHtml(coll, it?.id)}${kind === "event" && it ? calHtml(it) : ""}
   <div class="acts">${canDel ? '<button type="button" class="btn ghost" data-act="del">Borrar</button>' : "<span></span>"}<span style="display:flex;gap:8px"><button type="button" class="btn ghost" data-act="cancel">Cancelar</button><button class="btn">Guardar</button></span></div></form>`;
   $("#sheet").scrollTop = 0;
   $("#ov").classList.add("open");
@@ -960,6 +1105,7 @@ async function openSettings() {
   const m = me(), fams = S.U?.families || [], th = document.documentElement.dataset.theme || "";
   $("#sheet").innerHTML = `<h2>Ajustes</h2>
     <div class="card row"><div class="row grow" data-act="profile" role="button" tabindex="0">${av(S.uid)}<div class="grow" style="margin-left:8px"><b>${esc(m.name)}</b><div class="sub">Tu perfil: nombre, rol y color</div></div></div><button class="btn ghost sm" data-act="profile">Editar</button></div>
+    <div class="card row plusbox"><div class="grow"><b>Nido Plus</b> ${PLUSTAG}<div class="sub">${esc(plusEstadoTxt())}</div></div><button class="btn sm" data-act="plus">Ver</button></div>
     <h3 class="sh">Apariencia</h3>
     <div class="pills" role="radiogroup" aria-label="Tema">${[["", "Automático"], ["light", "Claro"], ["dark", "Oscuro"]].map(([v, l]) => `<label><input type="radio" name="theme" value="${v}"${th === v ? " checked" : ""}><span>${l}</span></label>`).join("")}</div>
     <div class="sub" style="margin-top:6px">Automático sigue el modo claro u oscuro de tu móvil.</div>
@@ -969,6 +1115,8 @@ async function openSettings() {
     <div class="card row"><div class="grow"><b>Tu cuenta</b><div class="sub">${S.user.isAnonymous ? "Sin guardar: vincúlala con Google para no perderla al cambiar de móvil." : "Guardada con " + esc(S.user.email || "Google") + "."}</div></div>${S.user.isAnonymous ? '<button class="btn sm" data-act="google">Vincular</button>' : ""}</div>
     <h3 class="sh">Calendario</h3>
     <div class="card row"><div class="grow"><b>Festivos y días sin cole</b><div class="sub">${esc(nombreRegion(region()))} · ${S.propios.length} añadidos por vosotros</div></div><button class="btn sm" data-act="festivos">Ver</button></div>
+    <div class="card row"><div class="grow"><b>Pasar al calendario del móvil</b> ${PLUSTAG}<div class="sub">iPhone, Google u Outlook.</div></div><button class="btn sm" data-act="calendario">Ver</button></div>
+    ${resumenHtml()}
     <h3 class="sh">Grupo</h3>
     ${isAdmin() ? `<div class="f"><span>Nombre del grupo</span><input id="famName" value="${esc(S.fam.name)}" maxlength="40"></div>` : ""}
     <div class="acts" style="justify-content:flex-start"><button class="btn sm" data-act="groups">Mis grupos (${fams.length})</button><button class="btn ghost sm" data-act="newFam">Crear otro grupo</button><button class="btn ghost sm" data-act="joinFam">Unirme con código</button><button class="btn ghost sm" data-act="leave">Salir de este grupo</button></div>
@@ -992,7 +1140,7 @@ function readForm(f) {
     if (type === "multi") o[k] = [...f.querySelectorAll(`[name=${k}]:checked`)].map((i) => i.value);
     else if (type === "days") o[k] = [...f.querySelectorAll(`[name=${k}]:checked`)].map((i) => +i.value);
     else if (type === "check") o[k] = f.elements[k].checked;
-    else if (type === "alert") o[k] = +f.elements[k].value;
+    else if (type === "alert" || type === "alert2") o[k] = +f.elements[k].value;
     else if (type === "color") o[k] = f.querySelector(`[name=${k}]:checked`)?.value || COLORS[0];
     else if (type === "when") {
       const dia = f.querySelector("[name=whenMode]:checked")?.value === "dia";
@@ -1024,6 +1172,10 @@ async function act(a, b) {
   }
   if (a === "notice") return openSheet("notice");
   if (a === "notas") return openNotas();
+  if (a === "plus") return openPlus();
+  if (a === "plusVisto") { lsSet("nido.plusVisto", "1"); return render(); }
+  if (a === "calendario") return openCalendario();
+  if (a === "calIos" || a === "calArchivo") return exportarCal();
   if (a === "tomaSi") { const { m, t } = cur; closeForm(); return marcarToma(m, t); }
   if (a === "tomaQuitar") {
     if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "¿Seguro? Pulsa otra vez"; return; }
@@ -1077,11 +1229,19 @@ async function act(a, b) {
     if (coll === "members" && it?.virtual && it.code) { const bt = writeBatch(db); bt.delete(fdoc(coll, id)); bt.delete(doc(db, "invites", it.code)); return run(bt.commit(), "Borrado."); }
     const bt = writeBatch(db); bt.delete(fdoc(coll, id));
     if (ALARM_COLS.includes(coll)) bt.delete(fdoc("alarms", `${coll}_${id}`));
+    if (it?.nfotos > 0) borrarFotosDe(coll, id);
     return run(bt.commit(), "Borrado.");
   }
 }
 
 document.addEventListener("click", (e) => {
+  const vb = e.target.closest("[data-visor]");
+  if (vb) {
+    if (vb.dataset.visor === "cerrar") return $("#visor")?.remove();
+    if (vb.dataset.sure !== "1") { vb.dataset.sure = "1"; vb.textContent = "¿Borrar? Pulsa otra vez"; return; }
+    return borrarFoto(vb.dataset.id, vb.dataset.ref);
+  }
+  if (e.target.closest("#visor")) return;
   if (e.target.closest("#fam")) return openGroups();
   const b = e.target.closest("button,[data-edit],[data-new],[data-act],[data-tab]");
   if (!b) return;
@@ -1106,6 +1266,12 @@ document.addEventListener("click", (e) => {
   }
   if (b.dataset.esperaNo) return cancelarEspera(b.dataset.esperaNo);
   if (b.dataset.undia) return openCambioDia(b.dataset.undia, b.dataset.f);
+  if (b.dataset.foto) return verFoto(b.dataset.foto);
+  if (b.dataset.ics) {
+    const e = S.events.find((x) => x.id === b.dataset.ics); if (!e) return;
+    const { texto, n } = icsDe([e], optsCal());
+    return n ? entregarIcs(texto, (e.title || "actividad").replace(/[^\p{L}\p{N} _-]/gu, "").trim().replace(/\s+/g, "-").toLowerCase() + ".ics") : toast("Ponle hora para poder pasarla al calendario.");
+  }
   if (b.dataset.quitadia) {
     if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "¿Quitar? Pulsa otra vez"; return; }
     const [id, f, rol] = b.dataset.quitadia.split("|");
@@ -1285,6 +1451,11 @@ document.addEventListener("submit", async (e) => {
   }
 });
 document.addEventListener("change", (e) => {
+  if (e.target.id === "fotoIn") { const fs = e.target.files; subirFotos(fs); return; }
+  if (e.target.id === "resumen") {
+    const v = e.target.value;
+    return run(updateDoc(fdoc("members", S.uid), { resumen: v, resumenKey: v ? `${zona(S.fam?.tz)}|${v}` : deleteField() }), v ? `Listo: cada mañana a las ${v} te llegará tu resumen (si ese día tienes algo).` : "Resumen del día quitado.");
+  }
   if (e.target.name === "dia" && e.target.form?.id === "fDia") {
     const ev = S.events.find((x) => x.id === cur?.id);
     if (ev && !ocurre(ev, e.target.value)) { toast(`Ese día no hay ${ev.title}.`); return openCambioDia(cur.id); }
