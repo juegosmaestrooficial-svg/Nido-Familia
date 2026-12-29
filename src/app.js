@@ -1163,16 +1163,37 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.target.id === "pName" || e.target.id === "pRole")) { e.preventDefault(); addDraftPerson(); }
 });
 $("#ov").addEventListener("click", (e) => { if (e.target.id === "ov") closeForm(); });
-// iPhone: que la ficha no «rebote» al llegar arriba o abajo del todo (se veía un hueco negro sobre la ✕).
-// Los iPhone nuevos ya lo hacen con el estilo (overscroll-behavior); esto es para los que no lo entienden.
+// Fichas: la barra de arriba (✕ y Guardar) va fuera de la zona que se desliza, así nunca se mueve.
+// Cada vez que se cambia el contenido de la ficha, se separa: barra arriba + cuerpo que se desliza.
 {
-  let y0 = 0;
   const sh = $("#sheet");
+  const armar = () => {
+    obs.disconnect();
+    if (!sh.querySelector(":scope > .shbody")) {
+      const body = document.createElement("div"); body.className = "shbody";
+      while (sh.firstChild) body.appendChild(sh.firstChild);
+      sh.appendChild(body);
+      const bar = body.querySelector(".shbar");
+      if (bar) {
+        const f = bar.closest("form");
+        if (f) { if (!f.id) f.id = "f" + Date.now(); bar.querySelectorAll("button:not([type=button])").forEach((x) => x.setAttribute("form", f.id)); }
+        sh.insertBefore(bar, body);
+      }
+    }
+    obs.observe(sh, { childList: true });
+  };
+  const obs = new MutationObserver(armar);
+  obs.observe(sh, { childList: true });
+  // iPhone: que el texto no «rebote» al llegar arriba o abajo del todo, y que la barra no se pueda arrastrar.
+  // Los iPhone nuevos ya lo hacen con el estilo (overscroll-behavior); esto es para los que no lo entienden.
+  let y0 = 0;
   sh.addEventListener("touchstart", (e) => { y0 = e.touches[0].clientY; }, { passive: true });
   sh.addEventListener("touchmove", (e) => {
-    if (e.target.closest("select, textarea")) return;
-    const dy = e.touches[0].clientY - y0, arriba = sh.scrollTop <= 0, abajo = sh.scrollTop + sh.clientHeight >= sh.scrollHeight - 1;
-    if ((arriba && dy > 0) || (abajo && dy < 0) || sh.scrollHeight <= sh.clientHeight) e.preventDefault();
+    const zona = e.target.closest(".shbody");
+    if (!zona) return e.preventDefault(); // la barra de arriba no se mueve
+    if (e.target.closest("textarea")) return;
+    const dy = e.touches[0].clientY - y0, arriba = zona.scrollTop <= 0, abajo = zona.scrollTop + zona.clientHeight >= zona.scrollHeight - 1;
+    if ((arriba && dy > 0) || (abajo && dy < 0) || zona.scrollHeight <= zona.clientHeight) e.preventDefault();
   }, { passive: false });
   // Fuera de la ficha (el fondo oscuro) tampoco se mueve la página de detrás
   $("#ov").addEventListener("touchmove", (e) => { if (!e.target.closest("#sheet")) e.preventDefault(); }, { passive: false });

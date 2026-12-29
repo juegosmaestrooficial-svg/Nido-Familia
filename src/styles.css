@@ -79,10 +79,12 @@ code.code{font-family:Inter,system-ui,sans-serif;font-size:30px;letter-spacing:4
 /* Hojas (formularios) */
 .ov{position:fixed;inset:0;background:rgba(10,12,18,.55);z-index:20;display:none;align-items:flex-end;justify-content:center}
 .ov.open{display:flex;overscroll-behavior:none;touch-action:none}
-.ov.open .sheet{touch-action:pan-y}
-.sheet{background:var(--bg);width:min(620px,100%);max-height:92vh;max-height:92dvh;overflow:auto;overscroll-behavior:none;-webkit-overflow-scrolling:touch;border-radius:10px 16px 0 0;padding:20px 18px calc(28px + env(safe-area-inset-bottom));animation:up .22s ease-out}
+.ov.open .shbody{touch-action:pan-y}
+.sheet{background:var(--bg);width:min(620px,100%);max-height:92vh;max-height:92dvh;display:flex;flex-direction:column;overflow:hidden;border-radius:10px 16px 0 0;padding:0;animation:up .22s ease-out}
+/* Solo se desliza el contenido; la barra de arriba (✕ y Guardar) queda fuera y no se mueve nunca */
+.shbody{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:none;-webkit-overflow-scrolling:touch;padding:20px 18px calc(28px + env(safe-area-inset-bottom))}
 /* Barra de arriba de las fichas: cerrar y guardar siempre a mano, sin tener que bajar */
-.shbar{position:sticky;top:-20px;z-index:2;display:flex;align-items:center;gap:10px;background:var(--bg);margin:-20px -18px 8px;padding:14px 18px 10px;border-bottom:1px solid var(--line)}
+.shbar{flex:none;display:flex;align-items:center;gap:10px;background:var(--bg);padding:14px 18px 10px;border-bottom:1px solid var(--line);touch-action:none}
 .shbar h2{flex:1;margin:0!important;font-size:20px!important}
 .shx{flex:none;width:44px;height:44px;border-radius:50%;border:0;background:var(--card);color:var(--ink);font-size:20px;font-weight:700;line-height:1}
 .undia{margin:6px 0 10px}
