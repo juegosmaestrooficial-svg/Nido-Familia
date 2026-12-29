@@ -27,7 +27,13 @@ if (EMU) connectFirestoreEmulator(db, "127.0.0.1", 8080);
 
 /* ---------- Utilidades ---------- */
 const $ = (s) => document.querySelector(s);
-const applyTheme=()=>{let t='';try{t=localStorage.getItem('nido.theme')||''}catch(e){}if(t)document.documentElement.dataset.theme=t;else delete document.documentElement.dataset.theme};applyTheme();
+/* Color elegido: calma, noche, pizarra o '' (automático: Calma de día, Noche si el móvil está en modo oscuro).
+   Quien tenía «Claro» u «Oscuro» pasa a Calma o Noche. */
+const COLORES = { calma: "#f6f4ef", noche: "#0e131d", pizarra: "#fbfaf5" };
+const colorElegido = () => { let c = "", t = ""; try { c = localStorage.getItem("nido.color") || ""; t = localStorage.getItem("nido.theme") || ""; } catch (e) {} return COLORES[c] ? c : { light: "calma", dark: "noche" }[t] || ""; };
+const oscuroMQ = matchMedia("(prefers-color-scheme: dark)");
+const applyTheme = () => { const c = colorElegido() || (oscuroMQ.matches ? "noche" : "calma"); document.documentElement.dataset.color = c; const m = document.getElementById("tcolor"); if (m) m.content = COLORES[c]; };
+applyTheme(); try { oscuroMQ.addEventListener("change", applyTheme); } catch (e) {}
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad = (n) => String(n).padStart(2, "0");
@@ -45,7 +51,7 @@ const ORDER = [1, 2, 3, 4, 5, 6, 0];
 const CATS = { extra: ["Extraescolar", "#7b5cd6"], recogida: ["Recogida", "#ef5a3a"], cole: ["Colegio", "#2a8bd6"], medico: ["Médico", "#d6366e"], cumple: ["Cumpleaños", "#e0a100"], otro: ["Otro", "#5d6577"] };
 const SHOPC = ["Supermercado", "Carnicería", "Frutería", "Panadería", "Farmacia"];
 const COLORS = ["#ef5a3a", "#2a8bd6", "#7b5cd6", "#e0a100", "#1f9d8b", "#d6366e", "#5d6577", "#8a5a2b"];
-const TICK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+const TICK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const QUICK = ["Llego en 10 minutos", "La cena está lista", "Salgo ya a recogeros", "¿Alguien puede comprar pan?", "Llegaré tarde", "Ya estoy en casa"];
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const INV_DIAS = 7; // un enlace personal caduca a los 7 días
@@ -536,6 +542,7 @@ function render() {
   if (!S.fid) { $("#view").innerHTML = viewWelcome("create"); drawPeople(); return; }
   if (!inFam) return ($("#view").innerHTML = `<div class="splash"><div class="logo"></div><p>Abriendo tu familia…</p></div>`);
   const m = me();
+  $("#yo").textContent = (m.name || "?")[0].toUpperCase(); $("#yo").style.setProperty("--c", m.color || "");
   $("#fam").innerHTML = esc(S.fam.name) + ` <span aria-hidden="true" style="font-size:18px">▾</span><small>${DN[dow()]} ${new Date().getDate()} · ${S.members.length} en el grupo</small>`;
   $("#tabs").innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" aria-current="${k === tab}">${TABIC[k]}<span>${l}</span></button>`).join("");
   const keep = document.activeElement?.id === "qname" ? $("#qname").value : null;
@@ -840,33 +847,87 @@ function noteRow(x) {
   <div class="sub">${av(x.by)} ${esc(nm(x.by))} · ${new Date(ms(x.at) || Date.now()).toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" })}${clip(x)}</div></div>`;
 }
 
+/* ---------- Hoy: «Lo próximo para ti» y una sola lista por horas ----------
+ * Lo que ya está hecho (o la actividad que ya terminó) se sombrea con un fondo más oscuro.
+ * Una medicina o tarea cuya hora ya pasó sin marcar NO se sombrea: sale «Sin marcar» para que no se olvide. */
+const enTxt = (d) => (d <= 0 ? "ahora" : d < 60 ? `en ${d} min` : `en ${Math.floor(d / 60)} h${d % 60 ? " " + (d % 60) + " min" : ""}`);
+const hechaPor = (t) => (t.days?.length ? t.done?.[today()] : Object.values(t.done || {})[0]);
+function miProximo() {
+  const f = today(), n = nowMin(), uid = S.uid, c = [];
+  S.events.filter((e) => ocurre(e, f)).forEach((e) => {
+    const para = paraQuien(e);
+    if (quien(e, f, "resp") === uid && toMin(e.time) >= n) c.push({ at: toMin(e.time), tit: para ? `Llevar a ${para} · ${e.title}` : `${e.title} · llevas tú`, btn: `<button class="btn" data-edit="event" data-id="${esc(e.id)}">Ver</button>` });
+    if (e.end && quien(e, f, "pick") === uid && toMin(e.end) >= n) c.push({ at: toMin(e.end), tit: para ? `Recoger a ${para} · ${e.title}` : `${e.title} · recoges tú`, btn: `<button class="btn" data-edit="event" data-id="${esc(e.id)}">Ver</button>` });
+    if ((e.who || []).includes(uid) && quien(e, f, "resp") !== uid && toMin(e.time) >= n) c.push({ at: toMin(e.time), tit: e.title, btn: `<button class="btn" data-edit="event" data-id="${esc(e.id)}">Ver</button>` });
+  });
+  S.meds.filter((m) => medOn(m) && ((m.notify || []).includes(uid) || m.person === uid)).forEach((m) => times(m).forEach((t) => {
+    if (S.log[logKey(m.id, t)] || toMin(t) < n) return;
+    c.push({ at: toMin(t), tit: `${m.name}${m.dose ? " " + m.dose : ""} para ${m.person === uid ? "ti" : nm(m.person)}`, btn: `<button class="btn" data-take="${esc(m.id)}|${esc(t)}">Marcar como dada</button>` });
+  }));
+  S.tasks.filter((t) => t.who === uid && t.time && taskToday(t) && !taskDone(t) && toMin(t.time) >= n).forEach((t) => c.push({ at: toMin(t.time), tit: t.title, btn: `<button class="btn" data-task="${esc(t.id)}">Hecha</button>` }));
+  return c.sort((a, b) => a.at - b.at)[0] || null;
+}
+function heroProximo() {
+  const x = miProximo(), avisar = `<button class="btn ghost" data-act="notice" aria-label="Avisar a la familia ahora">Avisar</button>`;
+  if (!x) return `<div class="hero prox"><div class="lab">Hola, ${esc(me().name)}</div><div class="tit" style="font-size:22px;margin-top:8px">Hoy ya no te queda nada</div><div class="sub">Lo que te toque llevar, recoger, dar o hacer aparecerá aquí.</div>
+    <div class="hb"><button class="btn" data-act="notice">Avisar a la familia ahora</button></div></div>`;
+  return `<div class="hero prox"><div class="lab">Lo próximo para ti</div><div class="hora"><b>${esc(fromMin(x.at))}</b><span>${esc(enTxt(x.at - nowMin()))}</span></div>
+    <div class="tit">${esc(x.tit)}</div><div class="hb">${x.btn}${avisar}</div></div>`;
+}
+function hoyItems() {
+  const f = today(), n = nowMin(), uid = S.uid, out = [];
+  const chip = (sin, tuyo) => (sin ? '<span class="ichip amb">Sin marcar</span>' : tuyo ? '<span class="ichip">Tú</span>' : "");
+  S.events.filter(evToday).forEach((e) => {
+    const c = CATS[e.cat] || CATS.otro, ini = toMin(e.time), fin = e.end ? toMin(e.end) : ini + 60, skip = (e.skip || []).includes(f);
+    const r = quien(e, f, "resp"), pk = quien(e, f, "pick");
+    const roles = skip ? ["No se hace hoy"] : [
+      ...["resp", "pick"].map((rol) => {
+        const q = rol === "resp" ? r : pk, t = turno(e, f, rol);
+        if (falta(e, f, rol)) return `<span class="faltatxt">falta quien ${ROLES[rol][2]}</span>`;
+        if (t) return `${ROLES[rol][0]} ${q === uid ? "tú" : esc(nm(q))} (solo hoy)`;
+        return q === uid && (rol === "resp" || e.end) ? (rol === "resp" ? "llevas tú" : "recoges tú") : "";
+      })];
+    const yo = roles.includes("llevas tú") && roles.includes("recoges tú") ? ["llevas y recoges tú"] : roles;
+    const sub = [esc(paraQuien(e)), e.end ? "hasta las " + esc(e.end) : "", ...(yo === roles ? roles : yo)].filter(Boolean).join(" · ");
+    const hecho = skip || n >= fin, tuyo = r === uid || pk === uid || (e.who || []).includes(uid);
+    out.push({ t: ini, antes: hecho, hecho, h: `<div class="it${hecho ? " hecho" : ""}${skip ? " skip" : ""}" data-edit="event" data-id="${esc(e.id)}" role="button" tabindex="0"><span class="ih">${esc(e.time)}</span><span class="ibar" style="--k:${c[1]}"></span><span class="ib"><b>${esc(e.title)}</b><span class="is">${sub}${clip(e)}</span></span>${chip(false, tuyo)}</div>` });
+  });
+  S.meds.filter(medOn).forEach((m) => times(m).forEach((t) => {
+    const l = S.log[logKey(m.id, t)], on = !!l, ya = n >= toMin(t);
+    const sub = on ? esc(tomaTxt(l)) : `Medicina de ${esc(nm(m.person))}${m.dose ? " · " + esc(m.dose) : ""}`;
+    out.push({ t: toMin(t), antes: on || ya, hecho: on, h: `<button class="it${on ? " hecho" : ""}" data-take="${esc(m.id)}|${esc(t)}" aria-label="${esc(m.name)} de las ${esc(t)}: ${on ? "ver la toma" : "marcar como dada"}"><span class="ih">${esc(t)}</span><span class="ibar" style="--k:var(--cMed)"></span><span class="ib"><b>${esc(m.name)}</b><span class="is">${sub}${clip(m)}</span></span>${chip(ya && !on, (m.notify || []).includes(uid) || m.person === uid)}</button>` });
+  }));
+  S.tasks.filter(taskToday).forEach((t) => {
+    const d = taskDone(t), ya = !!t.time && n >= toMin(t.time);
+    out.push({ t: t.time ? toMin(t.time) : null, antes: d || ya, hecho: d, h: `<button class="it${d ? " hecho" : ""}" data-task="${esc(t.id)}" aria-label="${esc(t.title)}: ${d ? "desmarcar" : "marcar como hecha"}"><span class="ih">${t.time ? esc(t.time) : ""}</span><span class="ibar" style="--k:var(--cTask)"></span><span class="ib"><b>${esc(t.title)}</b><span class="is">${d ? "Hecha por " + esc(nm(hechaPor(t))) : "Tarea de " + esc(nm(t.who))}</span></span>${chip(ya && !d, t.who === uid)}</button>` });
+  });
+  return out;
+}
+function hoyLista() {
+  const it = hoyItems(), tl = it.filter((x) => x.t !== null).sort((a, b) => a.t - b.t), sinHora = it.filter((x) => x.t === null);
+  let k = tl.findIndex((x) => !x.antes); if (k < 0) k = tl.length;
+  const ahora = k > 0 ? `<div class="ahora">Ahora · ${esc(fromMin(nowMin()))}</div>` : "";
+  const filas = [...tl.slice(0, k).map((x) => x.h), ahora, ...tl.slice(k).map((x) => x.h), sinHora.length ? '<div class="sinh">Sin hora</div>' : "", ...sinHora.map((x) => x.h)].join("");
+  return { html: it.length ? `<div class="lista">${filas}</div>` : '<div class="empty">Nada para hoy en casa.</div>', cuenta: it.length ? `${it.filter((x) => x.hecho).length} de ${it.length} hechas` : "" };
+}
+
 const V = {
   hoy() {
-    const n = nowMin(), uid = S.uid;
-    const nx = misAvisos()[0];
-    const items = [];
-    S.events.filter(evToday).forEach((e) => items.push({ t: e.time, h: evRow(e, today()) }));
-    S.meds.filter(medOn).forEach((m) => times(m).forEach((t) => items.push({ t, h: medRow(m, t) })));
-    items.sort((a, b) => toMin(a.t) - toMin(b.t));
-    const tasks = S.tasks.filter(taskToday);
+    const uid = S.uid;
+    const lista = hoyLista();
     const notasHoy = (() => { const p = S.notes.filter((x) => x.pinned).sort((a, b) => ms(b.at) - ms(a.at)); return p.length ? p : [...S.notes].sort((a, b) => ms(b.at) - ms(a.at)).slice(0, 2); })();
-    const dif = nx ? nx.at - n : 0;
     const recent = S.notices.filter((x) => Date.now() - ms(x.at) < 864e5 && ((x.to || []).includes(uid) || x.by === uid));
     const avisoPlus = plus().motivo === "prueba" && !lsGet("nido.plusVisto") ? `<div class="card plusbox"><b>Estás probando Nido con Plus incluido</b> ${PLUSTAG}<div class="sub">Lo marcado con PLUS (fotos, pasar al calendario, segundo aviso y resumen del día) no estará en la versión gratuita. Todo lo demás seguirá siendo gratis.</div>
       <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="plus">Ver qué incluye</button><button class="btn ghost sm" data-act="plusVisto">Entendido</button></div></div>` : "";
     return `${viewEspera()}${viewSolicitudes()}${avisoPlus}${pushBlocked() ? `<div class="card"><b>Los avisos están bloqueados en este móvil</b><div class="sub">Sin ellos no te llegarán los recordatorios. Actívalos en Ajustes del móvil → Notificaciones → Nido (o en el candado de la barra del navegador).</div></div>` : ""}
-    <div class="hero">${nx ? `<div>Tu próximo aviso</div><div class="big">${esc(fromMin(nx.at))} · ${esc(nx.label)}</div><div class="sub">${esc(nx.cuando)}${esc(nx.t)}${nx.sub ? " · " + esc(nx.sub) : ""} · faltan ${dif < 60 ? dif + " min" : Math.floor(dif / 60) + " h " + (dif % 60) + " min"}</div>`
-      : `<div>Hola, ${esc(me().name)}</div><div class="big">Hoy no te quedan avisos</div><div class="sub">Lo que se apunte con aviso para ti aparecerá aquí.</div>`}
-      <div style="margin-top:14px"><button class="btn" data-act="notice">Avisar a la familia ahora</button></div></div>
+    ${heroProximo()}
     ${recent.length ? `<div class="sec"><h2>Mensajes de hoy</h2></div>` + recent.map((x) => `<div class="card notice">${av(x.by)} <b>${esc(nm(x.by))}</b>: ${esc(x.text)} <span class="sub">· ${new Date(ms(x.at)).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })}</span></div>`).join("") : ""}
     ${faltasProximas().map(({ e, f, rol }) => { const t = turno(e, f, rol); return `<div class="card hueco"><b class="faltah">${esc(faltaTxt(e, rol))}</b><div class="sub">${esc(e.title)} · ${esc(cuandoTxt(f))} a las ${esc(horaRol(e, rol))}${t?.de ? " · " + esc(nm(t.de)) + " no puede" : ""}</div>${turnoBtns(e, f)}</div>`; }).join("")}
     ${festivoBand(today()) ? festivoBand(today()).replace("<b>", "<b>Hoy · ") : ""}
     ${avisoCompraFestivo()}
     ${esDiaCompra(today()) ? `<div class="card row" data-tab="compra" role="button" tabindex="0" style="cursor:pointer"><div class="grow"><b>Hoy toca hacer la compra</b><div class="sub">${((n) => n + (n === 1 ? " producto" : " productos"))(S.shop.filter((x) => !x.done).length)} en la lista · aviso a las ${esc(S.shopPlan.time || "10:00")}</div></div><span class="btn sm">Ver lista</span></div>` : ""}
-    <div class="sec"><h2>Hoy en casa</h2></div>
-    ${items.map((i) => i.h).join("") || '<div class="empty">Nada en la agenda para hoy.</div>'}
-    <div class="sec"><h2>Tareas de hoy</h2><span class="sub">${tasks.filter(taskDone).length} de ${tasks.length} hechas</span></div>
-    ${tasks.map(taskRow).join("") || '<div class="empty">Sin tareas para hoy.</div>'}
+    <div class="sec"><h2>Hoy en casa</h2>${lista.cuenta ? `<span class="sub">${lista.cuenta}</span>` : ""}</div>
+    ${lista.html}
     <div class="sec"><h2>Notas</h2><span class="secb">${S.notes.length ? `<button class="btn ghost sm" data-act="notas">Ver todas (${S.notes.length})</button>` : ""}<button class="btn ghost sm" data-new="note">Añadir</button></span></div>
     ${notasHoy.map(noteRow).join("") || '<div class="empty">Apunta lo especial de esta semana: excursiones, cumpleaños, recados…</div>'}`;
   },
@@ -917,8 +978,8 @@ const V = {
     const m = me();
     return `${viewSolicitudes()}<div class="hero"><div>Código del grupo</div><code class="code">${esc(S.fam.code)}</code><div class="sub" style="word-break:break-all">${esc(link)}</div>
       <div class="sub" style="margin-top:6px">Quien entre con este código tendrá que esperar a que un administrador le acepte. Para alguien concreto es mejor su enlace personal (abajo, en «Invitar»).</div>
-      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><a class="btn" style="text-decoration:none" href="https://wa.me/?text=${encodeURIComponent(inviteText())}" target="_blank" rel="noopener">Enviar por WhatsApp</a><button class="btn dark" style="background:var(--bg);color:var(--ink)" data-act="share">Compartir</button>
-      ${isAdmin() ? '<button class="btn ghost sm" style="color:#fff" data-act="rotate">Cambiar código</button>' : ""}</div></div>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><a class="btn" style="text-decoration:none" href="https://wa.me/?text=${encodeURIComponent(inviteText())}" target="_blank" rel="noopener">Enviar por WhatsApp</a><button class="btn ghost" data-act="share">Compartir</button>
+      ${isAdmin() ? '<button class="btn ghost sm" data-act="rotate">Cambiar código</button>' : ""}</div></div>
     <div class="sec"><h2>Miembros</h2><button class="btn ghost sm" data-new="member">Añadir persona</button></div>
     ${S.members.map((x) => `<div class="card"><div class="row"><div class="row grow" data-edit="member" data-id="${esc(x.id)}" role="button" tabindex="0">${av(x.id)}<div class="grow" style="margin-left:8px"><b>${esc(x.name)}</b><div class="sub">${esc([x.role, x.virtual && "aún no ha entrado", x.admin && "administra"].filter(Boolean).join(" · "))}</div></div></div>${x.id === S.uid ? '<span class="tag" style="--c:var(--ink);color:var(--bg)">Tú</span>' : ""}</div>${x.virtual && x.id !== S.uid ? invitarHtml(x) : ""}</div>`).join("")}
     <p class="sub">Cada persona que aún no ha entrado tiene su enlace personal: sirve una sola vez, caduca a los ${INV_DIAS} días y al abrirlo entra directamente como ella, con su agenda y sus tareas. Si alguien no tiene móvil (un niño pequeño), no le mandes nada: sigue saliendo en la agenda y en las tareas para que los demás lo veáis.</p>
@@ -1102,13 +1163,13 @@ function openFestivos() {
 }
 async function openSettings() {
   cur = { kind: "settings" };
-  const m = me(), fams = S.U?.families || [], th = document.documentElement.dataset.theme || "";
+  const m = me(), fams = S.U?.families || [], th = colorElegido();
   $("#sheet").innerHTML = `<h2>Ajustes</h2>
     <div class="card row"><div class="row grow" data-act="profile" role="button" tabindex="0">${av(S.uid)}<div class="grow" style="margin-left:8px"><b>${esc(m.name)}</b><div class="sub">Tu perfil: nombre, rol y color</div></div></div><button class="btn ghost sm" data-act="profile">Editar</button></div>
     <div class="card row plusbox"><div class="grow"><b>Nido Plus</b> ${PLUSTAG}<div class="sub">${esc(plusEstadoTxt())}</div></div><button class="btn sm" data-act="plus">Ver</button></div>
     <h3 class="sh">Apariencia</h3>
-    <div class="pills" role="radiogroup" aria-label="Tema">${[["", "Automático"], ["light", "Claro"], ["dark", "Oscuro"]].map(([v, l]) => `<label><input type="radio" name="theme" value="${v}"${th === v ? " checked" : ""}><span>${l}</span></label>`).join("")}</div>
-    <div class="sub" style="margin-top:6px">Automático sigue el modo claro u oscuro de tu móvil.</div>
+    <div class="pills" role="radiogroup" aria-label="Color de la app">${[["", "Automático", "linear-gradient(90deg,#0f6e66 50%,#1c2840 50%)"], ["calma", "Calma", "#0f6e66"], ["noche", "Noche", "#1c2840"], ["pizarra", "Pizarra", "#ffd23f"]].map(([v, l, c]) => `<label><input type="radio" name="theme" value="${v}"${th === v ? " checked" : ""}><span><i class="mues" style="background:${c}"></i>${l}</span></label>`).join("")}</div>
+    <div class="sub" style="margin-top:6px">Automático usa Calma de día y Noche si tu móvil está en modo oscuro.</div>
     <h3 class="sh">Este móvil</h3>
     <div class="card row"><div class="grow"><b>Avisos</b><div class="sub">${pushOn() ? "Activados." : pushBlocked() ? "Bloqueados: actívalos en los ajustes del móvil." : "Pendientes de permiso."}${m.muted ? " En silencio dentro de Nido." : ""}</div></div>${pushOn() ? `<button class="btn ghost sm" data-act="mute">${m.muted ? "Quitar silencio" : "Silenciar"}</button>` : pushBlocked() ? "" : '<button class="btn sm" data-act="push">Activar</button>'}</div>
     ${!standalone ? `<div class="card row"><div class="grow"><b>Instalar Nido</b><div class="sub">Tenla como app en tu pantalla de inicio.</div></div><button class="btn sm" data-act="install">Instalar</button></div>` : ""}
@@ -1474,7 +1535,7 @@ document.addEventListener("change", (e) => {
     alarmOps(bt, "settings", "shop", plan);
     run(bt.commit());
   }
-  if (e.target.name === "theme") { try { localStorage.setItem("nido.theme", e.target.value); } catch (_) {} applyTheme(); }
+  if (e.target.name === "theme") { try { localStorage.setItem("nido.color", e.target.value); localStorage.removeItem("nido.theme"); } catch (_) {} applyTheme(); }
   if (e.target.id === "filt") { filt = e.target.value; render(); }
   if (e.target.id === "region" || e.target.id === "zona") {
     const c = $("#region").value, z = e.target.id === "zona" ? e.target.value : "";
