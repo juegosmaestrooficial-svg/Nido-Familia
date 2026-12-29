@@ -280,3 +280,10 @@ nav button[aria-current=true] svg{stroke-width:2.2}
 .pills .mues{display:inline-block;width:14px;height:14px;border-radius:50%;vertical-align:-2px;margin-right:6px;border:1px solid rgba(127,127,127,.5)}
 .card.hueco .faltatxt{color:var(--ambIcon)!important}
 main{padding-top:4px}
+/* La app no se desliza entera: la cabecera queda fija arriba, la barra flotante abajo y solo se mueve el contenido.
+   Al final del contenido queda sitio para que lo último se vea por encima de la barra y del botón +. */
+html,body{height:100%;overscroll-behavior:none}
+body{position:fixed;inset:0;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+header{flex:none}
+main{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:none;padding-bottom:calc(170px + env(safe-area-inset-bottom))}
+main:has(.cartbar){padding-bottom:calc(240px + env(safe-area-inset-bottom))}

@@ -27,6 +27,8 @@ if (EMU) connectFirestoreEmulator(db, "127.0.0.1", 8080);
 
 /* ---------- Utilidades ---------- */
 const $ = (s) => document.querySelector(s);
+// La página no se desliza: solo el contenido (main). La cabecera se queda arriba y la barra abajo.
+const subir = () => { const m = document.querySelector("main"); if (m) m.scrollTop = 0; };
 /* Color elegido: calma, noche, pizarra o '' (automático: Calma de día, Noche si el móvil está en modo oscuro).
    Quien tenía «Claro» u «Oscuro» pasa a Calma o Noche. */
 const COLORES = { calma: "#f6f4ef", noche: "#0e131d", pizarra: "#fbfaf5" };
@@ -382,7 +384,7 @@ async function joinFamily(code, name, color) {
   try { await setDoc(doc(db, "families", fid, "solicitudes", S.uid), { name, color, joinCode: code, at: serverTimestamp(), avisado: false }); }
   catch (x) { if (x.code !== "permission-denied") throw x; } // ya lo habías pedido
   await setDoc(doc(db, "users", S.uid), { esperando: arrayUnion(fid), esperandoNombre: { [fid]: d.famName || "" } }, { merge: true });
-  clearJoin(); render(); scrollTo(0, 0);
+  clearJoin(); render(); subir();
   toast("Solicitud enviada. Entrarás cuando un administrador te acepte.");
 }
 /** Mira si ya te han aceptado (o rechazado) en los grupos que pediste con el código general. */
@@ -1279,7 +1281,7 @@ async function act(a, b) {
   }
   if (a === "clrShop") { const d = S.shop.filter((x) => x.done), bt = writeBatch(db); d.forEach((x) => bt.delete(fdoc("shop", x.id))); return run(bt.commit(), d.length + (d.length > 1 ? " productos quitados" : " producto quitado") + " de la lista."); }
   if (a === "untick") { const bt = writeBatch(db); S.shop.filter((x) => x.done).forEach((x) => bt.update(fdoc("shop", x.id), { done: false, doneBy: null })); return run(bt.commit()); }
-  if (a === "newFam" || a === "joinFam") { closeForm(); welcomeMode = a === "newFam" ? "create" : "join"; pendingClaim = null; render(); scrollTo(0, 0); return; }
+  if (a === "newFam" || a === "joinFam") { closeForm(); welcomeMode = a === "newFam" ? "create" : "join"; pendingClaim = null; render(); subir(); return; }
   if (a === "groups") return openGroups();
   if (a === "switch") { closeForm(); tab = "hoy"; return run(setDoc(doc(db, "users", S.uid), { current: b.dataset.fid }, { merge: true })); }
   if (a === "leave") {
@@ -1311,7 +1313,7 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#fam")) return openGroups();
   const b = e.target.closest("button,[data-edit],[data-new],[data-act],[data-tab]");
   if (!b) return;
-  if (b.dataset.tab) { tab = b.dataset.tab; try { history.replaceState(null, "", "#" + tab); } catch (_) {} render(); scrollTo(0, 0); return; }
+  if (b.dataset.tab) { tab = b.dataset.tab; try { history.replaceState(null, "", "#" + tab); } catch (_) {} render(); subir(); return; }
   if (b.id === "fab") return openForm(FAB[tab]);
   if (b.id === "setBtn") return openSettings();
   if (b.id === "newGrpBtn") return act("newFam", b);
@@ -1428,6 +1430,20 @@ $("#ov").addEventListener("click", (e) => { if (e.target.id === "ov") closeForm(
     const dy = e.touches[0].clientY - y0, arriba = zona.scrollTop <= 0, abajo = zona.scrollTop + zona.clientHeight >= zona.scrollHeight - 1;
     if ((arriba && dy > 0) || (abajo && dy < 0) || zona.scrollHeight <= zona.clientHeight) e.preventDefault();
   }, { passive: false });
+  // Igual en las pestañas: solo se desliza el contenido; arriba y abajo del todo no rebota,
+  // y la cabecera y la barra de abajo no arrastran la página.
+  const mn = document.querySelector("main");
+  let my0 = 0, mx0 = 0;
+  mn.addEventListener("touchstart", (e) => { my0 = e.touches[0].clientY; mx0 = e.touches[0].clientX; }, { passive: true });
+  mn.addEventListener("touchmove", (e) => {
+    if (e.touches.length > 1) return;
+    const dy = e.touches[0].clientY - my0, dx = e.touches[0].clientX - mx0;
+    if (Math.abs(dx) > Math.abs(dy)) return; // deslizar de lado (listas horizontales) sí
+    if (e.target.closest("textarea, .hscroll")) return;
+    const arriba = mn.scrollTop <= 0, abajo = mn.scrollTop + mn.clientHeight >= mn.scrollHeight - 1;
+    if ((arriba && dy > 0) || (abajo && dy < 0)) e.preventDefault();
+  }, { passive: false });
+  for (const fijo of ["#hdr", "#nav"]) document.querySelector(fijo).addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
   // Fuera de la ficha (el fondo oscuro) tampoco se mueve la página de detrás
   $("#ov").addEventListener("touchmove", (e) => { if (!e.target.closest("#sheet")) e.preventDefault(); }, { passive: false });
 }
